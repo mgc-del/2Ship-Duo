@@ -2,7 +2,7 @@
 
 # Majora's Mask · Duo
 
-**Unofficial · iOS 15+ · ARM64 · Source beta 1**
+**Unofficial · iOS 15+ · ARM64 · Beta 1**
 
 Play Majora’s Mask with a portrait dashboard, independent swipe camera sensitivity and automatic pause during app switching. Landscape returns to full-screen gameplay.
 
@@ -10,7 +10,11 @@ Play Majora’s Mask with a portrait dashboard, independent swipe camera sensiti
 
 ## Install on your device
 
-This beta distributes source patches. Download the source ZIP, extract it on a Mac and follow [BUILD.md](BUILD.md) to build your own app. The Home Screen label is **Majora's Mask**.
+**[Download unsigned IPA](https://github.com/mgc-del/2Ship-Duo/releases/download/v0.1.0-beta.1/2Ship-Duo-v0.1.0-beta.1-unsigned.ipa)** · [SHA-256 checksum](https://github.com/mgc-del/2Ship-Duo/releases/download/v0.1.0-beta.1/SHA256SUMS.txt)
+
+Sign the IPA before sideloading. Back up existing saves first. The packaged IPA passed static checks and temporary signing, but a fresh install has not been tested. Early gameplay testing used a development build.
+
+For a local build, follow [BUILD.md](BUILD.md). The Home Screen label is **Majora's Mask**.
 
 1. Use [2 Ship 2 Harkinian](https://github.com/HarbourMasters/2ship2harkinian) on a computer to generate `mm.o2r` from your own supported ROM.
 2. Sign and sideload the IPA. Transfer `mm.o2r` to Files.
