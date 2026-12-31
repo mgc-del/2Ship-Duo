@@ -6,7 +6,13 @@
 
 Play Majora’s Mask with a portrait dashboard, independent swipe camera sensitivity and automatic pause during app switching. Landscape returns to full-screen gameplay.
 
-![Early gameplay on the development build](Gameplay.png)
+<p align="center">
+  <a href="Gameplay.png"><img src="Gameplay.png" width="49%" alt="Landscape gameplay on the Duo"></a>
+  <a href="Portrait.png"><img src="Portrait.png" width="24%" alt="Portrait dual-screen layout on the Duo"></a>
+  <a href="Swapped.png"><img src="Swapped.png" width="24%" alt="Portrait with screen order reversed"></a>
+</p>
+
+*Landscape and both portrait screen orders on the Duo, captured from a development build.*
 
 ## Install on your device
 
@@ -42,4 +48,4 @@ Run `bash prepare.sh` for the pinned source and patches. See [BUILD.md](BUILD.md
 
 The upstream game port uses [CC0](LICENSE). See the separate dependency license and [third-party notices](THIRD_PARTY.txt). This is an independent community project. Nintendo and the upstream teams do not sponsor or maintain this release.
 
-The game screenshot illustrates the development build. Game imagery and names belong to their respective owners. The code license does not grant rights to the artwork.
+Game imagery and names belong to their respective owners. The code license does not grant rights to the artwork.
