@@ -1,0 +1,811 @@
+diff --git a/include/fast/backends/gfx_metal.h b/include/fast/backends/gfx_metal.h
+index 57ca429..e6eb0ca 100644
+--- a/include/fast/backends/gfx_metal.h
++++ b/include/fast/backends/gfx_metal.h
+@@ -29,6 +29,8 @@ class Device;
+ class Function;
+ class Buffer;
+ class RenderPipelineState;
++class RenderPipelineDescriptor;
++class DepthStencilState;
+ class ComputePipelineState;
+ class CommandQueue;
+ class Viewport;
+@@ -67,7 +69,12 @@ struct ShaderProgramMetal {
+     bool markedForDeletion = false;
+ 
+     // hashed by msaa_level
+-    MTL::RenderPipelineState* pipeline_state_variants[9];
++    MTL::RenderPipelineState* pipeline_state_variants[9]{};
++    MTL::RenderPipelineDescriptor* descriptor = nullptr;
++    ShaderProgramMetal() = default;
++    ShaderProgramMetal(const ShaderProgramMetal&) = delete;
++    ShaderProgramMetal& operator=(const ShaderProgramMetal&) = delete;
++    ~ShaderProgramMetal();
+ };
+ 
+ struct TextureDataMetal {
+@@ -128,7 +135,7 @@ struct CoordUniforms {
+ 
+ class GfxRenderingAPIMetal final : public GfxRenderingAPI {
+   public:
+-    ~GfxRenderingAPIMetal() override = default;
++    ~GfxRenderingAPIMetal() override;
+     const char* GetName() override;
+     int GetMaxTextureSize() override;
+     GfxClipParameters GetClipParameters() override;
+@@ -187,6 +194,7 @@ class GfxRenderingAPIMetal final : public GfxRenderingAPI {
+     SDL_Renderer* mRenderer;
+     CA::MetalLayer* mLayer; // CA::MetalLayer*
+     MTL::Device* mDevice;
++    MTL::DepthStencilState* mDepthStates[6]{};
+     MTL::CommandQueue* mCommandQueue;
+     MTL::CommandQueue* mReadbackQueue;
+ 
+diff --git a/include/fast/interpreter.h b/include/fast/interpreter.h
+index b165d04..cae320d 100644
+--- a/include/fast/interpreter.h
++++ b/include/fast/interpreter.h
+@@ -387,6 +387,7 @@ class Interpreter {
+     void SetMaxFrameLatency(int latency);
+     int CreateFrameBuffer(uint32_t width, uint32_t height, uint32_t native_width, uint32_t native_height,
+                           uint8_t resize, bool forceFixedAspect = false);
++    int CreateFixedScaledFrameBuffer(uint32_t width, uint32_t height, uint32_t logicalWidth, uint32_t logicalHeight);
+     void SetFrameBuffer(int fb, float noiseScale);
+     void CopyFrameBuffer(int fb_dst_id, int fb_src_id, bool copyOnce, bool* hasCopiedPtr);
+     void ResetFrameBuffer();
+diff --git a/include/libultraship/window/gui/GfxDebuggerWindow.h b/include/libultraship/window/gui/GfxDebuggerWindow.h
+index ae79e95..157dd6b 100644
+--- a/include/libultraship/window/gui/GfxDebuggerWindow.h
++++ b/include/libultraship/window/gui/GfxDebuggerWindow.h
+@@ -27,6 +27,7 @@ class GfxDebuggerWindow : public Ship::GuiWindow {
+   public:
+     using GuiWindow::GuiWindow;
+     virtual ~GfxDebuggerWindow();
++    void DrawInspectorPanel(int section);
+ 
+   protected:
+     /** @brief Caches a weak reference to the Fast3D interpreter on first init. */
+@@ -45,7 +46,7 @@ class GfxDebuggerWindow : public Ship::GuiWindow {
+      * @param gfxPath   Full path from the root to @p cmd (for context/breadcrumbs).
+      * @param parentPosY Y position of the parent node (used for connector lines).
+      */
+-    void DrawDisasNode(const Fast::F3DGfx* cmd, std::vector<const Fast::F3DGfx*>& gfxPath, float parentPosY) const;
++    void DrawDisasNode(const Fast::F3DGfx* cmd, std::vector<const Fast::F3DGfx*>& gfxPath, float parentPosY, bool inlineOnly = false) const;
+ 
+     /** @brief Renders the top-level disassembly tree for the last captured breakpoint. */
+     void DrawDisas();
+diff --git a/include/ship/audio/CoreAudioAudioPlayer.h b/include/ship/audio/CoreAudioAudioPlayer.h
+index edbe9a8..d0a2210 100644
+--- a/include/ship/audio/CoreAudioAudioPlayer.h
++++ b/include/ship/audio/CoreAudioAudioPlayer.h
+@@ -30,6 +30,10 @@ class CoreAudioAudioPlayer : public AudioPlayer {
+      * @brief Returns the number of audio frames currently queued in the ring buffer.
+      */
+     int Buffered() override;
++#if defined(__IOS__) && !defined(__TVOS__)
++    // Serialized by the iOS main queue. Returns false if RemoteIO needs a retry.
++    bool SetAppActive(bool active);
++#endif
+ 
+   protected:
+     /**
+@@ -77,6 +81,18 @@ class CoreAudioAudioPlayer : public AudioPlayer {
+     size_t mRingBufferWritePos; ///< Current write position in the ring buffer.
+     pthread_mutex_t mMutex;     ///< Guards concurrent access to the ring buffer.
+     bool mInitialized;
++#if defined(__IOS__) && !defined(__TVOS__)
++    bool mSuspended = false;
++    bool mPriming = false;
++    size_t mResumeFrames = 0;
++    size_t mFadeLength = 0;
++    size_t mFadePosition = 0;
++    // Accessed under mMutex. Report from the producer, never from RemoteIO.
++    size_t mRecoveryRemaining = 0;
++    size_t mRecoveryGaps = 0;
++    size_t mRecoveryDrops = 0;
++    bool mRecoveryReport = false;
++#endif
+ };
+ } // namespace Ship
+ #endif
+diff --git a/include/ship/window/gui/ConsoleWindow.h b/include/ship/window/gui/ConsoleWindow.h
+index 73cbc6d..b03fc0b 100644
+--- a/include/ship/window/gui/ConsoleWindow.h
++++ b/include/ship/window/gui/ConsoleWindow.h
+@@ -86,6 +86,8 @@ class ConsoleWindow : public GuiWindow {
+      * @return Channel name (e.g. "Console" or "Logs").
+      */
+     std::string GetCurrentChannel();
++    const std::vector<std::string>& GetHistory() const { return mHistory; }
++    void DrawLogLines(const std::string& channel, int minimum, const std::string& filter) const;
+ 
+     /**
+      * @brief Removes all key-to-command bindings registered via the "bind" command.
+diff --git a/src/fast/Fast3dGui.cpp b/src/fast/Fast3dGui.cpp
+index d6e4881..108ce71 100644
+--- a/src/fast/Fast3dGui.cpp
++++ b/src/fast/Fast3dGui.cpp
+@@ -348,6 +348,10 @@ void Fast3dGui::DrawFloatingWindows() {
+     }
+ }
+ 
++#if defined(__IOS__) && !defined(__TVOS__)
++extern "C" float DuoGameTop();
++extern "C" void DuoLayout(float*,float*,bool);
++#endif
+ void Fast3dGui::CalculateGameViewport() {
+     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+@@ -364,6 +368,11 @@ void Fast3dGui::CalculateGameViewport() {
+     mainPos.x -= mTemporaryWindowPos.x;
+     mainPos.y -= mTemporaryWindowPos.y;
+     ImVec2 size = ImGui::GetContentRegionAvail();
++#if defined(__IOS__) && !defined(__TVOS__)
++    const float fullHeight=size.y;
++    DuoLayout(&size.x,&size.y,false);
++    mainPos.y+=fullHeight*DuoGameTop();
++#endif
+     const auto interpreter = mInterpreter.lock().get();
+     ImVec2 renderScale(1.0f, 1.0f);
+ #if defined(__IOS__)
+@@ -468,6 +477,9 @@ void Fast3dGui::DrawGame() {
+     uintptr_t fb = Ship::Context::GetRawInstance()->GetWindow()->GetGfxFrameBuffer();
+     if (fb) {
+         ImGui::SetCursorPos(pos);
++#if defined(__IOS__) && !defined(__TVOS__)
++        DuoLayout(&size.x,&size.y,true);
++#endif
+         ImGui::Image(reinterpret_cast<ImTextureID>(fb), size);
+     }
+ 
+diff --git a/src/fast/backends/gfx_metal.cpp b/src/fast/backends/gfx_metal.cpp
+index 822c828..d3e27d3 100644
+--- a/src/fast/backends/gfx_metal.cpp
++++ b/src/fast/backends/gfx_metal.cpp
+@@ -142,6 +142,15 @@ void GfxRenderingAPIMetal::RenderDrawData(ImDrawData* drawData) {
+ 
+ // MARK: - Metal Graphics Rendering API
+ 
++ShaderProgramMetal::~ShaderProgramMetal() {
++    for (auto* pipeline : pipeline_state_variants) if (pipeline) pipeline->release();
++    if (descriptor) descriptor->release();
++}
++
++GfxRenderingAPIMetal::~GfxRenderingAPIMetal() {
++    for (auto* state : mDepthStates) if (state) state->release();
++}
++
+ const char* GfxRenderingAPIMetal::GetName() {
+     return "Metal";
+ }
+@@ -285,32 +294,15 @@ struct ShaderProgram* GfxRenderingAPIMetal::CreateAndLoadNewShader(uint64_t shad
+     prg->numInputs = cc_features.numInputs;
+     prg->numFloats = numFloats;
+ 
+-    // Prepoluate pipeline state cache with program and available msaa levels
+-    for (int i = 0; i < ARRAY_COUNT(mMsaaNumQualityLevels); i++) {
+-        if (mMsaaNumQualityLevels[i] == 1) {
+-            int msaa_level = i + 1;
+-            pipeline_descriptor->setSampleCount(msaa_level);
+-            MTL::RenderPipelineState* pipeline_state = mDevice->newRenderPipelineState(pipeline_descriptor, &error);
+-
+-            if (!pipeline_state || error != nullptr) {
+-                // Pipeline State creation could fail if we haven't properly set up our pipeline descriptor.
+-                // If the Metal API validation is enabled, we can find out more information about what
+-                // went wrong.  (Metal API validation is enabled by default when a debug build is run
+-                // from Xcode)
+-                SPDLOG_ERROR("Failed to create pipeline state, error {}",
+-                             error->localizedDescription()->cString(NS::UTF8StringEncoding));
+-            }
+-
+-            prg->pipeline_state_variants[msaa_level] = pipeline_state;
+-        }
+-    }
++    // Keep the descriptor so a change in sample count remains supported.
++    // Compile only the variants actually used by the game or dashboard.
++    prg->descriptor = pipeline_descriptor;
+ 
+     LoadShader((struct ShaderProgram*)prg);
+ 
+     vertexFunc->release();
+     fragmentFunc->release();
+     library->release();
+-    pipeline_descriptor->release();
+     autorelease_pool->release();
+ 
+     return (struct ShaderProgram*)prg;
+@@ -486,16 +478,17 @@ void GfxRenderingAPIMetal::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, si
+         current_framebuffer.mLastDepthTest = mCurrentDepthTest;
+         current_framebuffer.mLastDepthMask = mCurrentDepthMask;
+ 
+-        MTL::DepthStencilDescriptor* depth_descriptor = MTL::DepthStencilDescriptor::alloc()->init();
+-        depth_descriptor->setDepthWriteEnabled(mCurrentDepthMask);
+-        depth_descriptor->setDepthCompareFunction(
+-            mCurrentDepthTest ? (mCurrentZmodeDecal ? MTL::CompareFunctionLessEqual : MTL::CompareFunctionLess)
+-                              : MTL::CompareFunctionAlways);
+-
+-        MTL::DepthStencilState* depth_stencil_state = mDevice->newDepthStencilState(depth_descriptor);
+-        current_framebuffer.mCommandEncoder->setDepthStencilState(depth_stencil_state);
+-
+-        depth_descriptor->release();
++        const unsigned mode = !mCurrentDepthTest ? 0 : (mCurrentZmodeDecal ? 2 : 1);
++        auto*& state = mDepthStates[mode * 2 + (mCurrentDepthMask ? 1 : 0)];
++        if (!state) {
++            auto* desc = MTL::DepthStencilDescriptor::alloc()->init();
++            desc->setDepthWriteEnabled(mCurrentDepthMask);
++            desc->setDepthCompareFunction(!mode ? MTL::CompareFunctionAlways :
++                (mode == 2 ? MTL::CompareFunctionLessEqual : MTL::CompareFunctionLess));
++            state = mDevice->newDepthStencilState(desc);
++            desc->release();
++        }
++        current_framebuffer.mCommandEncoder->setDepthStencilState(state);
+     }
+ 
+     if (current_framebuffer.mLastZmodeDecal != mCurrentZmodeDecal) {
+@@ -567,10 +560,20 @@ void GfxRenderingAPIMetal::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, si
+     }
+ 
+     if (current_framebuffer.mLastShaderProgram != mShaderProgram) {
++        const auto samples = current_framebuffer.mMsaaLevel;
++        auto*& pipeline_state = mShaderProgram->pipeline_state_variants[samples];
++        if (!pipeline_state) {
++            NS::Error* error = nullptr;
++            mShaderProgram->descriptor->setSampleCount(samples);
++            pipeline_state = mDevice->newRenderPipelineState(mShaderProgram->descriptor, &error);
++            if (!pipeline_state) {
++                SPDLOG_ERROR("Metal pipeline creation failed: {}",
++                    error ? error->localizedDescription()->cString(NS::UTF8StringEncoding) : "unknown");
++                autorelease_pool->release();
++                return;
++            }
++        }
+         current_framebuffer.mLastShaderProgram = mShaderProgram;
+-
+-        MTL::RenderPipelineState* pipeline_state =
+-            mShaderProgram->pipeline_state_variants[current_framebuffer.mMsaaLevel];
+         current_framebuffer.mCommandEncoder->setRenderPipelineState(pipeline_state);
+     }
+ 
+@@ -947,6 +950,9 @@ void GfxRenderingAPIMetal::StartDrawToFramebuffer(int fb_id, float noise_scale)
+     memcpy(mFrameUniformBuffer->contents(), &mFrameUniforms, sizeof(FrameUniforms));
+ }
+ 
++#if defined(__IOS__) && !defined(__TVOS__)
++extern "C" bool DuoClear(int);
++#endif
+ void GfxRenderingAPIMetal::ClearFramebuffer(bool color, bool depth) {
+     if (!color && !depth) {
+         return;
+@@ -962,6 +968,14 @@ void GfxRenderingAPIMetal::ClearFramebuffer(bool color, bool depth) {
+         framebuffer.mRenderPassDescriptor->colorAttachments()->object(0);
+     MTL::LoadAction origLoadAction = srcColorAttachment->loadAction();
+     if (color) {
++#if defined(__IOS__) && !defined(__TVOS__)
++        // Blended HUD sprites retain destination alpha. Use the HUD fill color
++        // for these offscreen targets so transparent pixels do not turn black.
++        if (DuoClear(mCurrentFramebuffer)) {
++            const double gray=mSrgbMode ? 0.00518 : 16.0/255.0;
++            srcColorAttachment->setClearColor(MTL::ClearColor::Make(gray,gray,gray,1.0));
++        }
++#endif
+         srcColorAttachment->setLoadAction(MTL::LoadActionClear);
+     }
+ 
+diff --git a/src/fast/backends/gfx_sdl2.cpp b/src/fast/backends/gfx_sdl2.cpp
+index 79d451a..f43fba7 100644
+--- a/src/fast/backends/gfx_sdl2.cpp
++++ b/src/fast/backends/gfx_sdl2.cpp
+@@ -374,6 +374,9 @@ void GfxWindowBackendSDL2::Init(const char* gameName, const char* gfxApiName, bo
+     int len = snprintf(title, sizeof(title), "%s (%s)", gameName, gfxApiName);
+ 
+ #ifdef __IOS__
++#if !defined(__TVOS__)
++    SDL_SetHint(SDL_HINT_ORIENTATIONS, "Portrait LandscapeLeft LandscapeRight");
++#endif
+     Uint32 flags = SDL_WINDOW_BORDERLESS | SDL_WINDOW_SHOWN | SDL_WINDOW_ALLOW_HIGHDPI |
+                    SDL_WINDOW_FULLSCREEN_DESKTOP;
+ #else
+@@ -695,7 +698,44 @@ static uint64_t qpc_to_100ns(uint64_t qpc) {
+     return qpc / qpc_freq * _100NANOSECONDS_IN_SECOND + qpc % qpc_freq * _100NANOSECONDS_IN_SECOND / qpc_freq;
+ }
+ 
++#if defined(__IOS__) && !defined(__TVOS__)
++// Absolute deadlines prevent small scheduling errors accumulating over six
++// interpolated presentations per 20 Hz game update. Discard long stalls.
++static uint64_t iosDeadline = 0;
++static int iosRate = 0;
++static uint64_t iosPeriod(int rate) {
++    return (10000000ULL + rate/2) / rate;
++}
++extern "C" void TwoShipResetPacing() {
++    iosDeadline = 0;
++}
++extern "C" bool TwoShipSkipLatePass(int rate) {
++    if (!iosDeadline || iosRate != rate || rate <= 0) return false;
++    const uint64_t now = qpc_to_100ns(SDL_GetPerformanceCounter());
++    if (now < iosDeadline) return false;
++    iosDeadline += iosPeriod(rate);
++    return true;
++}
++#endif
++
+ void GfxWindowBackendSDL2::SyncFramerateWithTime() const {
++#if defined(__IOS__) && !defined(__TVOS__)
++    const int rate = mTargetFps;
++    if (rate <= 0) return;
++    const uint64_t period = iosPeriod(rate);
++    uint64_t now = qpc_to_100ns(SDL_GetPerformanceCounter());
++    if (!iosDeadline || iosRate != rate || now > iosDeadline + 4 * period) {
++        iosRate = rate;
++        iosDeadline = now + period;
++        return;
++    }
++    if (iosDeadline > now) {
++        const timespec delay = {0, static_cast<long>((iosDeadline-now)*100)};
++        nanosleep(&delay, nullptr);
++    }
++    iosDeadline += period;
++    return;
++#else
+     uint64_t t = qpc_to_100ns(SDL_GetPerformanceCounter());
+ 
+     const int64_t next = previous_time + 10 * FRAME_INTERVAL_US_NUMERATOR / FRAME_INTERVAL_US_DENOMINATOR;
+@@ -736,6 +776,7 @@ void GfxWindowBackendSDL2::SyncFramerateWithTime() const {
+         t = next;
+     }
+     previous_time = t;
++#endif
+ }
+ 
+ void GfxWindowBackendSDL2::SwapBuffersBegin() {
+@@ -748,6 +789,10 @@ void GfxWindowBackendSDL2::SwapBuffersBegin() {
+     }
+ 
+     SyncFramerateWithTime();
++#if defined(__IOS__) && !defined(__TVOS__)
++    // Metal has already submitted the drawable.
++    if (SDL_GetWindowFlags(mWnd) & SDL_WINDOW_OPENGL)
++#endif
+     SDL_GL_SwapWindow(mWnd);
+ }
+ 
+diff --git a/src/fast/interpreter.cpp b/src/fast/interpreter.cpp
+index 99256c7..0f2edb7 100644
+--- a/src/fast/interpreter.cpp
++++ b/src/fast/interpreter.cpp
+@@ -2355,7 +2355,7 @@ void Interpreter::AdjustVIewportOrScissor(XYWidthHeight* area) {
+     } else {
+         area->y = mActiveFrameBuffer->second.orig_height - area->y;
+ 
+-        if (mActiveFrameBuffer->second.resize) {
++        if (mActiveFrameBuffer->second.resize || mActiveFrameBuffer->second.forceFixedAspect) {
+             area->width *= RATIO_X(mActiveFrameBuffer, mCurDimensions);
+             area->height *= RATIO_Y(mActiveFrameBuffer, mCurDimensions);
+             area->x *= RATIO_X(mActiveFrameBuffer, mCurDimensions);
+@@ -5149,6 +5149,7 @@ void Interpreter::StartFrame() {
+         mNativeDimensions.height != mPrevNativeDimensions.height) {
+ 
+         for (auto& fb : mFrameBuffers) {
++            if (!fb.second.resize && fb.second.forceFixedAspect) continue;
+             uint32_t width = fb.second.orig_width, height = fb.second.orig_height;
+             if (fb.second.resize) {
+                 AdjustWidthHeightForScale(width, height, fb.second.native_width, fb.second.native_height);
+@@ -5427,9 +5428,24 @@ int Interpreter::CreateFrameBuffer(uint32_t width, uint32_t height, uint32_t nat
+     return fb;
+ }
+ 
++int Interpreter::CreateFixedScaledFrameBuffer(uint32_t width, uint32_t height, uint32_t logicalWidth,
++                                             uint32_t logicalHeight) {
++    int fb = mRapi->CreateFramebuffer();
++    mRapi->UpdateFramebufferParameters(fb, width, height, 1, true, true, true, true);
++    mFrameBuffers[fb] = { logicalWidth, logicalHeight, width, height, logicalWidth, logicalHeight, false, true };
++    return fb;
++}
++
++#if defined(__IOS__) && !defined(__TVOS__)
++extern "C" bool DuoClear(int);
++#endif
+ void Interpreter::SetFrameBuffer(int fb, float noiseScale) {
+     mRapi->StartDrawToFramebuffer(fb, noiseScale);
++#if defined(__IOS__) && !defined(__TVOS__)
++    mRapi->ClearFramebuffer(DuoClear(fb), true);
++#else
+     mRapi->ClearFramebuffer(false, true);
++#endif
+ }
+ 
+ void Interpreter::CopyFrameBuffer(int fb_dst_id, int fb_src_id, bool copyOnce, bool* hasCopiedPtr) {
+diff --git a/src/libultraship/libultra/os.cpp b/src/libultraship/libultra/os.cpp
+index c19241a..da9da63 100644
+--- a/src/libultraship/libultra/os.cpp
++++ b/src/libultraship/libultra/os.cpp
+@@ -1,12 +1,42 @@
+ #include "libultraship/libultraship.h"
+ #include <SDL2/SDL.h>
+ #include <ratio>
++#if defined(__IOS__) && !defined(__TVOS__)
++#include <mutex>
++#endif
+ 
+ // Establish a chrono duration for the N64 46.875MHz clock rate
+ typedef std::ratio<3000, 64> n64ClockRatio;
+ typedef std::ratio_divide<std::micro, n64ClockRatio> n64CycleRate;
+ typedef std::chrono::duration<long long, n64CycleRate> n64CycleRateDuration;
+ 
++#if defined(__IOS__) && !defined(__TVOS__)
++namespace {
++// Keep the emulated clock independent of iOS wall time, including for
++// minigames and perishable items which measure elapsed time via osGetTime.
++std::mutex gameClockLock;
++bool gameClockPaused = false;
++uint64_t pausedAt = 0;
++uint64_t inactiveTicks = 0;
++
++uint64_t rawTicks() {
++    return std::chrono::duration_cast<n64CycleRateDuration>(std::chrono::steady_clock::now().time_since_epoch()).count();
++}
++
++uint64_t gameTicksLocked() {
++    return (gameClockPaused ? pausedAt : rawTicks()) - inactiveTicks;
++}
++}
++
++extern "C" void TwoShipIOS_PauseGameClock(bool paused) {
++    std::lock_guard guard(gameClockLock);
++    if (gameClockPaused == paused) return;
++    if (paused) pausedAt = rawTicks();
++    else inactiveTicks += rawTicks() - pausedAt;
++    gameClockPaused = paused;
++}
++#endif
++
+ extern "C" {
+ uint8_t __osMaxControllers = MAXCONTROLLERS;
+ uint64_t __osCurrentTime = 0;
+@@ -33,16 +63,26 @@ void osContGetReadData(OSContPad* pad) {
+ }
+ 
+ void osSetTime(OSTime time) {
++#if defined(__IOS__) && !defined(__TVOS__)
++    std::lock_guard guard(gameClockLock);
++    __osCurrentTime = gameTicksLocked() + time;
++#else
+     __osCurrentTime =
+         std::chrono::duration_cast<n64CycleRateDuration>(std::chrono::steady_clock::now().time_since_epoch()).count() +
+         time;
++#endif
+ }
+ 
+ // Returns the OS time matching the N64 46.875MHz cycle rate
+ uint64_t osGetTime() {
++#if defined(__IOS__) && !defined(__TVOS__)
++    std::lock_guard guard(gameClockLock);
++    return gameTicksLocked() - __osCurrentTime;
++#else
+     return std::chrono::duration_cast<n64CycleRateDuration>(std::chrono::steady_clock::now().time_since_epoch())
+                .count() -
+            __osCurrentTime;
++#endif
+ }
+ 
+ // Returns the CPU clock count matching the N64 46.875Mhz cycle rate
+diff --git a/src/libultraship/window/gui/GfxDebuggerWindow.cpp b/src/libultraship/window/gui/GfxDebuggerWindow.cpp
+index 5f7da75..2bb02cb 100644
+--- a/src/libultraship/window/gui/GfxDebuggerWindow.cpp
++++ b/src/libultraship/window/gui/GfxDebuggerWindow.cpp
+@@ -41,12 +41,12 @@ static const char* GetOpName(int8_t op) {
+ 
+ // static int s_dbgcnt = 0;
+ void GfxDebuggerWindow::DrawDisasNode(const F3DGfx* cmd, std::vector<const F3DGfx*>& gfxPath,
+-                                      float parentPosY = 0) const {
++                                      float parentPosY = 0, bool inlineOnly) const {
+     const F3DGfx* dlStart = cmd;
+     auto dbg =
+         std::dynamic_pointer_cast<Fast::Fast3dWindow>(Ship::Context::GetRawInstance()->GetWindow())->GetGfxDebugger();
+ 
+-    auto nodeWithText = [dbg, dlStart, parentPosY, this, &gfxPath](const F3DGfx* cmd, const std::string& text,
++    auto nodeWithText = [dbg, dlStart, parentPosY, this, &gfxPath, inlineOnly](const F3DGfx* cmd, const std::string& text,
+                                                                    const F3DGfx* sub = nullptr) mutable {
+         gfxPath.push_back(cmd);
+ 
+@@ -63,11 +63,11 @@ void GfxDebuggerWindow::DrawDisasNode(const F3DGfx* cmd, std::vector<const F3DGf
+         bool open = ImGui::TreeNodeEx((const void*)cmd, flags, "%p:%4d: %s", cmd,
+                                       (int)(((uintptr_t)cmd - (uintptr_t)dlStart) / sizeof(F3DGfx)), text.c_str());
+ 
+-        if (ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
++        if ((ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) || (inlineOnly && ImGui::IsItemFocused() && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown,false))) {
+             dbg->SetBreakPoint(gfxPath);
+         }
+ 
+-        if (ImGui::BeginPopupContextItem(nullptr, ImGuiPopupFlags_MouseButtonRight)) {
++        if (!inlineOnly && ImGui::BeginPopupContextItem(nullptr, ImGuiPopupFlags_MouseButtonRight)) {
+             if (ImGui::Selectable("Copy text")) {
+                 SDL_SetClipboardText(text.c_str());
+             }
+@@ -87,7 +87,7 @@ void GfxDebuggerWindow::DrawDisasNode(const F3DGfx* cmd, std::vector<const F3DGf
+ 
+         if (open) {
+             if (sub) {
+-                DrawDisasNode(sub, gfxPath, curPosY);
++                DrawDisasNode(sub, gfxPath, curPosY,inlineOnly);
+             }
+             ImGui::TreePop();
+         }
+@@ -723,6 +723,51 @@ void GfxDebuggerWindow::DrawDisas() {
+     ImGui::EndChild();
+ }
+ 
++void GfxDebuggerWindow::DrawInspectorPanel(int section) {
++    auto window = std::dynamic_pointer_cast<Fast3dWindow>(Ship::Context::GetRawInstance()->GetWindow());
++    auto dbg = window->GetGfxDebugger();
++    auto interpreter = window->GetInterpreterWeak().lock();
++    if (!dbg->IsDebugging() || !dbg->GetDisplayList() || !interpreter)
++        return;
++    if (section == 0) {
++        std::vector<const F3DGfx*> path;
++        DrawDisasNode(dbg->GetDisplayList(), path, 0, true);
++    } else if (section == 1) {
++        for (auto& disp : g_exec_stack.disp_stack)
++            ImGui::TextWrapped("%s", fmt::format("{}:{}", disp.file, disp.line).c_str());
++        ImGui::TextUnformatted("Breakpoint");
++        for (auto* cmd : dbg->GetBreakPoint())
++            ImGui::Text("%p", (const void*)cmd);
++    } else if (section == 2) {
++        auto color = [](const char* name, RGBA c) { ImGui::Text("%s: %u, %u, %u, %u", name, c.r, c.g, c.b, c.a); };
++        color("Environment", interpreter->mRdp->env_color);
++        color("Primitive", interpreter->mRdp->prim_color);
++        color("Fog", interpreter->mRdp->fog_color);
++        color("Fill", interpreter->mRdp->fill_color);
++        color("Grayscale", interpreter->mRdp->grayscale_color);
++    } else {
++        auto gui = std::dynamic_pointer_cast<Fast3dGui>(window->GetGui());
++        if (!gui)
++            return;
++        static std::weak_ptr<Fast::Texture> last[3];
++        for (int i = 0; i < 3; ++i) {
++            const auto& meta = i == 2 ? interpreter->mRdp->texture_to_load.raw_tex_metadata
++                                      : interpreter->mRdp->loaded_texture[i].raw_tex_metadata;
++            ImGui::Text("%s: %u x %u", i == 2 ? "Next texture" : i ? "Tile 1" : "Tile 0", meta.width, meta.height);
++            if (!meta.resource)
++                continue;
++            auto name = fmt::format("GfxDebuggerMobileTile{}", i);
++            if (last[i].lock() != meta.resource || !gui->GetTextureByName(name)) {
++                gui->UnloadTexture(name);
++                gui->LoadGuiTexture(name, *meta.resource, "", ImVec4(1, 1, 1, 1));
++                last[i] = meta.resource;
++            }
++            ImGui::TextUnformatted(getTexType(meta.type));
++            ImGui::Image(gui->GetTextureByName(name), { 96, 96 });
++        }
++    }
++}
++
+ void GfxDebuggerWindow::DrawElement() {
+     auto dbg =
+         std::dynamic_pointer_cast<Fast::Fast3dWindow>(Ship::Context::GetRawInstance()->GetWindow())->GetGfxDebugger();
+diff --git a/src/ship/audio/CoreAudioAudioPlayer.cpp b/src/ship/audio/CoreAudioAudioPlayer.cpp
+index be2c340..bfeff4a 100644
+--- a/src/ship/audio/CoreAudioAudioPlayer.cpp
++++ b/src/ship/audio/CoreAudioAudioPlayer.cpp
+@@ -37,7 +37,22 @@ bool CoreAudioAudioPlayer::DoInit() {
+     const size_t bytesPerSample = sizeof(int16_t);
+     const size_t bytesPerFrame = bytesPerSample * mNumChannels;
+ 
++#if defined(__IOS__) && !defined(__TVOS__)
++    mSuspended = mPriming = false;
++    mFadeLength = static_cast<size_t>(GetSampleRate()) * 24 / 1000;
++    mFadePosition = mFadeLength;
++    const auto target = GetDesiredBuffered();
++    // Four game ticks of reserve on resume. Leave the running target alone
++    // and allow room for another complete producer batch plus a callback.
++    const size_t normal = target > 0 && target <= 4000 ? target : 3072;
++    mResumeFrames = normal * 2;
++    mRingBufferSize = 12288 * bytesPerFrame;
++    mRecoveryRemaining = 10 * GetSampleRate();
++    mRecoveryGaps = mRecoveryDrops = 0;
++    mRecoveryReport = false;
++#else
+     mRingBufferSize = 6000 * bytesPerFrame;
++#endif
+     mRingBuffer = new uint8_t[mRingBufferSize];
+     mRingBufferReadPos = 0;
+     mRingBufferWritePos = 0;
+@@ -117,6 +132,42 @@ bool CoreAudioAudioPlayer::DoInit() {
+     return true;
+ }
+ 
++#if defined(__IOS__) && !defined(__TVOS__)
++bool CoreAudioAudioPlayer::SetAppActive(bool active) {
++    if (!mInitialized) return true;
++    pthread_mutex_lock(&mMutex);
++    if (active == !mSuspended) {
++        pthread_mutex_unlock(&mMutex);
++        return true;
++    }
++    mSuspended = !active;
++    mRecoveryRemaining = active ? 3 * GetSampleRate() : 0;
++    mRecoveryGaps = mRecoveryDrops = 0;
++    mRecoveryReport = active;
++    mPriming = true;
++    mFadePosition = 0;
++    mRingBufferReadPos = mRingBufferWritePos = 0;
++    pthread_mutex_unlock(&mMutex);
++
++    // Never wait for the audio unit while holding the render callback's mutex.
++    if (!active) {
++        const auto result = AudioOutputUnitStop(mAudioUnit);
++        SPDLOG_INFO("2Ship audio suspended (RemoteIO status {})", result);
++        return true;
++    }
++    const auto result = AudioOutputUnitStart(mAudioUnit);
++    if (result != noErr) {
++        pthread_mutex_lock(&mMutex);
++        mSuspended = true;
++        pthread_mutex_unlock(&mMutex);
++        SPDLOG_WARN("RemoteIO resume failed: {}", result);
++        return false;
++    }
++    SPDLOG_INFO("2Ship audio resumed, priming {} frames", mResumeFrames);
++    return true;
++}
++#endif
++
+ int CoreAudioAudioPlayer::Buffered() {
+     pthread_mutex_lock(&mMutex);
+     size_t buffered;
+@@ -130,7 +181,24 @@ int CoreAudioAudioPlayer::Buffered() {
+     const size_t bytesPerFrame = sizeof(int16_t) * mNumChannels;
+     int samples = buffered / bytesPerFrame;
+ 
++#if defined(__IOS__) && !defined(__TVOS__)
++    const bool report = !mSuspended && mRecoveryRemaining == 0;
++    const bool resumed = mRecoveryReport;
++    const auto gaps = mRecoveryGaps, drops = mRecoveryDrops;
++    if (report) {
++        mRecoveryReport = false;
++        mRecoveryRemaining = 10 * GetSampleRate();
++        mRecoveryGaps = mRecoveryDrops = 0;
++    }
++#endif
+     pthread_mutex_unlock(&mMutex);
++#if defined(__IOS__) && !defined(__TVOS__)
++    if (report && !resumed) {
++        SPDLOG_INFO("2Ship audio gameplay 10s: {} short reads, {} dropped batches, {} frames queued", gaps, drops, samples);
++    } else if (report) {
++        SPDLOG_INFO("2Ship audio first 3s: {} short reads, {} dropped batches, {} frames queued", gaps, drops, samples);
++    }
++#endif
+     return samples;
+ }
+ 
+@@ -138,7 +206,12 @@ void CoreAudioAudioPlayer::DoPlay(const uint8_t* buf, size_t len) {
+     pthread_mutex_lock(&mMutex);
+ 
+     const size_t bytesPerFrame = sizeof(int16_t) * mNumChannels;
+-    const size_t maxBuffered = 6000 * bytesPerFrame;
++#if defined(__IOS__) && !defined(__TVOS__)
++    if (mSuspended) {
++        pthread_mutex_unlock(&mMutex);
++        return;
++    }
++#endif
+ 
+     size_t available;
+     if (mRingBufferWritePos >= mRingBufferReadPos) {
+@@ -147,7 +220,8 @@ void CoreAudioAudioPlayer::DoPlay(const uint8_t* buf, size_t len) {
+         available = mRingBufferReadPos - mRingBufferWritePos;
+     }
+ 
+-    if (available >= len) {
++    // Equal indices mean empty. Leave room for one frame to avoid ambiguity.
++    if (available >= len && available - len >= bytesPerFrame) {
+         size_t writeEnd = mRingBufferWritePos + len;
+ 
+         if (writeEnd <= mRingBufferSize) {
+@@ -160,6 +234,11 @@ void CoreAudioAudioPlayer::DoPlay(const uint8_t* buf, size_t len) {
+ 
+         mRingBufferWritePos = (mRingBufferWritePos + len) % mRingBufferSize;
+     }
++#if defined(__IOS__) && !defined(__TVOS__)
++    else if (mRecoveryRemaining) {
++        ++mRecoveryDrops;
++    }
++#endif
+ 
+     pthread_mutex_unlock(&mMutex);
+ }
+@@ -183,6 +262,18 @@ OSStatus CoreAudioAudioPlayer::CoreAudioRenderCallback(void* inRefCon, AudioUnit
+             available = player->mRingBufferSize - (player->mRingBufferReadPos - player->mRingBufferWritePos);
+         }
+ 
++#if defined(__IOS__) && !defined(__TVOS__)
++        // Keep queued audio intact until at least one full request and the
++        // configured cushion are available. Never replay pre-switch samples.
++        if (player->mSuspended || (player->mPriming &&
++            (available < player->mResumeFrames * sizeof(int16_t) * player->mNumChannels ||
++             available < bytesToWrite))) {
++            pthread_mutex_unlock(&player->mMutex);
++            memset(outputBuffer, 0, bytesToWrite);
++            continue;
++        }
++        player->mPriming = false;
++#endif
+         UInt32 bytesToCopy = bytesToWrite;
+         if (bytesToCopy > available) {
+             bytesToCopy = available;
+@@ -202,11 +293,53 @@ OSStatus CoreAudioAudioPlayer::CoreAudioRenderCallback(void* inRefCon, AudioUnit
+             player->mRingBufferReadPos = (player->mRingBufferReadPos + bytesToCopy) % player->mRingBufferSize;
+         }
+ 
++#if defined(__IOS__) && !defined(__TVOS__)
++        // Reserve the ramp positions under the lock. Scale only the copied
++        // PCM after unlocking so the game can keep writing the next block.
++        const size_t channels = player->mNumChannels;
++        const size_t frames = bytesToCopy / (sizeof(int16_t) * channels);
++        const size_t length = player->mFadeLength;
++        const size_t start = player->mFadePosition;
++        const size_t ramp = frames < length - start ? frames : length - start;
++        player->mFadePosition += ramp;
++        const bool shortRead = bytesToCopy < bytesToWrite;
++        if (shortRead) player->mFadePosition = 0;
++        if (player->mRecoveryRemaining) {
++            // A late frame during foreground restoration should cause one
++            // controlled refill instead of repeated starts on tiny batches.
++            if (shortRead && ++player->mRecoveryGaps == 1 && player->mRecoveryReport) player->mPriming = true;
++            const size_t requested = bytesToWrite / (sizeof(int16_t) * channels);
++            player->mRecoveryRemaining -= requested < player->mRecoveryRemaining
++                ? requested : player->mRecoveryRemaining;
++        }
++#endif
++        pthread_mutex_unlock(&player->mMutex);
++
++#if defined(__IOS__) && !defined(__TVOS__)
++        auto* pcm = reinterpret_cast<int16_t*>(outputBuffer);
++        // Smoothstep avoids a sudden jump from silence, even if the first
++        // resumed sample is near full scale. Use one gain for every channel.
++        for (size_t f = 0; f < ramp; ++f) {
++            const float t = static_cast<float>(start + f) / length;
++            const float gain = t * t * (3.0f - 2.0f * t);
++            for (size_t ch = 0; ch < channels; ++ch)
++                pcm[f * channels + ch] = static_cast<int16_t>(pcm[f * channels + ch] * gain);
++        }
++        // If a callback runs short, taper up to 4 ms before the silent tail.
++        if (shortRead) {
++            const size_t tail = frames < length / 6 ? frames : length / 6;
++            for (size_t f = 0; f < tail; ++f) {
++                const float gain = static_cast<float>(f) / tail;
++                for (size_t ch = 0; ch < channels; ++ch) {
++                    const size_t i = (frames - 1 - f) * channels + ch;
++                    pcm[i] = static_cast<int16_t>(pcm[i] * gain);
++                }
++            }
++        }
++#endif
+         if (bytesToCopy < bytesToWrite) {
+             memset(outputBuffer + bytesToCopy, 0, bytesToWrite - bytesToCopy);
+         }
+-
+-        pthread_mutex_unlock(&player->mMutex);
+     }
+ 
+     return noErr;
+diff --git a/src/ship/window/gui/ConsoleWindow.cpp b/src/ship/window/gui/ConsoleWindow.cpp
+index 6efba44..7596289 100644
+--- a/src/ship/window/gui/ConsoleWindow.cpp
++++ b/src/ship/window/gui/ConsoleWindow.cpp
+@@ -540,6 +540,14 @@ void ConsoleWindow::DrawElement() {
+     }
+ }
+ 
++void ConsoleWindow::DrawLogLines(const std::string& channel,int minimum,const std::string& filter) const {
++    auto it=mLog.find(channel);bool any=false;
++    if(it!=mLog.end())for(auto line=it->second.rbegin();line!=it->second.rend();++line){
++        if(line->Priority<minimum || (!filter.empty()&&line->Text.find(filter)==std::string::npos))continue;
++        ImGui::TextWrapped("%s",line->Text.c_str());any=true;}
++    if(!any)ImGui::TextDisabled("No matching output.");
++}
++
+ void ConsoleWindow::Dispatch(const std::string& line) {
+     mCmdHint = "None";
+     mHistoryIndex = -1;

@@ -1,0 +1,1143 @@
+diff --git a/mm/2s2h/BenGui/BenMenu.cpp b/mm/2s2h/BenGui/BenMenu.cpp
+index fd0e57472..73fbda5ed 100644
+--- a/mm/2s2h/BenGui/BenMenu.cpp
++++ b/mm/2s2h/BenGui/BenMenu.cpp
+@@ -209,6 +209,9 @@ void TwoShipIntegratedLayout(const float* values,bool active) {
+ }
+ extern "C" int TwoShipTouchRect(int slot,float* x,float* y,float* size) {
+     if (!touchActive || slot<0 || slot>=10) return 0;
++#if defined(__IOS__)
++    if (slot==0 || slot==9) return -1; // Keep A and B plain.
++#endif
+     std::lock_guard<std::mutex> guard(touchLayoutLock);
+     if (!touchActive) return 0;
+     // The day change scales the game image but not the native touch overlay.
+@@ -1367,6 +1370,15 @@ void BenMenu::AddSettings() {
+     AddWidget(path,"Touch Free Look",WIDGET_CVAR_COMBOBOX).CVar(TouchFreeLook::Mode)
+         .Options(ComboboxOptions().ComboMap(&lookModes).DefaultIndex(0).Tooltip(
+             "Requires Free Look. Swipe turns the camera only while your finger moves. Virtual Stick keeps turning while held off-center."));
++    AddWidget(path, "Swipe Sensitivity: %.0f%%", WIDGET_CVAR_SLIDER_FLOAT)
++        .CVar(TouchFreeLook::Sensitivity)
++        .Options(FloatSliderOptions()
++                     .Tooltip("Adjusts horizontal and vertical swipe speed in Touch Free Look. Stick speed is unchanged.")
++                     .Format("%.0f%%")
++                     .DefaultValue(TouchFreeLook::DefaultSensitivity)
++                     .IsPercentage()
++                     .Min(0.25f)
++                     .Max(3.0f));
+     AddWidget(path, "Floating Left Stick", WIDGET_CVAR_CHECKBOX)
+         .CVar("gSettings.TouchControls.FloatingLeftStick")
+         .Callback([](WidgetInfo& info) {
+@@ -1412,7 +1424,7 @@ void BenMenu::AddSettings() {
+ #endif
+ 
+     path = { "Settings", "Controller HUD", SECTION_COLUMN_1 };
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+     AddSidebarEntry("Settings", "Dual Screen", 1);
+     WidgetPath dualScreenPath = { "Settings", "Dual Screen", SECTION_COLUMN_1 };
+     AddWidget(dualScreenPath, "Dual Screen", WIDGET_CUSTOM)
+diff --git a/mm/2s2h/BenGui/ControllerHud.cpp b/mm/2s2h/BenGui/ControllerHud.cpp
+index 64e8cd3f3..7cde75cc2 100644
+--- a/mm/2s2h/BenGui/ControllerHud.cpp
++++ b/mm/2s2h/BenGui/ControllerHud.cpp
+@@ -404,7 +404,7 @@ extern "C" int ControllerHud_GetStyle() {
+     if (style <= CONTROLLER_HUD_ORIGINAL || style > CONTROLLER_HUD_WIND_WAKER) return 0;
+ #if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+     if (
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+         !DualScreen_HudTarget() &&
+ #endif
+         (TwoShipTouchHudActive() || TwoShipClassicTouchVisible())) return 0;
+@@ -415,7 +415,7 @@ extern "C" int ControllerHud_GetStyle() {
+ extern "C" bool ControllerHud_GetAnchor(HudEditorElementID id, s16* x, s16* y) {
+     const auto* slot = GetSlot(id);
+     const int style = slot ? ControllerHud_GetStyle() : 0;
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+     if (!style && DualScreen_HudTarget() && id == HUD_EDITOR_ELEMENT_D_PAD) {
+         *x = 32;
+         *y = 137;
+@@ -424,7 +424,7 @@ extern "C" bool ControllerHud_GetAnchor(HudEditorElementID id, s16* x, s16* y) {
+ #endif
+     if (!style) return false;
+     const bool wind = style == CONTROLLER_HUD_WIND_WAKER;
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+     if (DualScreen_HudTarget()) {
+         // Capture both themes on the same diamond. The lower view places the D-pad
+         // independently of the heart rows and magic meter, as in Unbound.
+diff --git a/mm/2s2h/BenGui/DualScreen.cpp b/mm/2s2h/BenGui/DualScreen.cpp
+index a986152d2..9da96b8ff 100644
+--- a/mm/2s2h/BenGui/DualScreen.cpp
++++ b/mm/2s2h/BenGui/DualScreen.cpp
+@@ -1,6 +1,6 @@
+ #include "DualScreen.h"
+ #include "DashboardRenderer.h"
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+ #include "2s2h/BenPort.h"
+ #include "ship/Context.h"
+ #include "ship/window/gui/Gui.h"
+@@ -12,9 +12,14 @@
+ #include "fast/backends/gfx_rendering_api.h"
+ #include "libultraship/bridge/consolevariablebridge.h"
+ #include <imgui.h>
++#ifdef __ANDROID__
+ #include <jni.h>
+ #include <android/log.h>
+ #include <sys/system_properties.h>
++#else
++#include <SDL.h>
++using jint = int;
++#endif
+ #include <array>
+ #include <vector>
+ #include <atomic>
+@@ -51,14 +56,25 @@ TexturePtr MapDisp_GetDungeonMapFloorTexture(s32 floorNumber);
+ extern bool IsBombArrowButton(s32 slot, bool isDpad);
+ extern void SetBombArrowButton(s32 slot, bool state, bool isDpad);
+ 
++#ifdef __ANDROID__
+ namespace Fast {
+ void SetAlphaCaptureTarget(int slot, int id);
+ bool QueueDashboard(GfxRenderingAPI*, DashboardRenderer::Frame&);
+ void SetDashboardTarget(GfxRenderingAPI*, int, int);
+ }
++#endif
++#ifdef __ANDROID__
++constexpr int DuoDefault=0;
++#else
++constexpr int DuoDefault=1;
++#endif
+ namespace {
+ constexpr int Width = 320, Height = 240;
++#ifdef __ANDROID__
+ constexpr int Scale = DashboardRenderer::Scale;
++#else
++constexpr int Scale = 2;
++#endif
+ std::atomic<bool> enabled{false}, surface{false};
+ std::atomic<bool> focusRequested{false}, focused{false};
+ std::atomic<int> page{0}, floorRequest{-1};
+@@ -127,7 +143,7 @@ static void NotebookDescription(PlayState* play,int id) {
+ }
+ 
+ extern "C" void DualScreen_Update(PlayState* play) {
+-    enabled = CVarGetInteger("gSettings.DualScreen.Enabled", 0) != 0;
++    enabled = CVarGetInteger("gSettings.DualScreen.Enabled", DuoDefault) != 0;
+     if (!surface || !enabled) { focused = false; focusRequested = false; ready = false; return; }
+     bool safe = GET_PLAYER(play) && !IS_PAUSED(&play->pauseCtx) && !Play_InCsMode(play) &&
+                 play->transitionTrigger == TRANS_TRIGGER_OFF && play->transitionMode == TRANS_MODE_OFF &&
+@@ -273,9 +289,11 @@ extern "C" void DualScreen_ResetSession() {
+     sequence = 0;
+ }
+ extern "C" int Player_DrawDashboardDoll(PlayState*, int);
++#ifdef __ANDROID__
+ extern "C" JNIEXPORT void JNICALL Java_com_twoshipfork_mm_DualScreen_rotate(JNIEnv*, jclass, jint delta) {
+     dollYaw.fetch_add(delta);
+ }
++#endif
+ // Route the existing clock draw once, including the 3DS enhancement and final hours.
+ extern "C" void DualScreen_DrawClock(PlayState* play) {
+     const bool mirror = !DualScreen_HideTop();
+@@ -376,7 +394,7 @@ static void DashboardSongs(PlayState* play) {
+ extern "C" void DualScreen_Draw(PlayState* play) {
+     clockCaptured = false;
+     pending = false;
+-    enabled = CVarGetInteger("gSettings.DualScreen.Enabled", 0) != 0;
++    enabled = CVarGetInteger("gSettings.DualScreen.Enabled", DuoDefault) != 0;
+     if (!enabled || !surface || IS_PAUSED(&play->pauseCtx) || Play_InCsMode(play)) return;
+     static auto nextCapture = std::chrono::steady_clock::time_point{};
+     static int capturedYaw;
+@@ -393,11 +411,13 @@ extern "C" void DualScreen_Draw(PlayState* play) {
+         clockFramebuffer = renderer->CreateFixedScaledFrameBuffer(Width*2, Height*2, Width, Height);
+         dollFramebuffer = renderer->CreateFixedScaledFrameBuffer(Width*2, Height*2, Width, Height);
+         auto api = renderer->GetCurrentRenderingAPI();
++#ifdef __ANDROID__
+         const int targets[] = { mapFramebuffer, clockFramebuffer, dollFramebuffer };
+         for (int i = 0; i < 3; ++i) {
+             if (std::string_view(api->GetName()) == "Vulkan") Fast::SetDashboardTarget(api, i, targets[i]);
+             else Fast::SetAlphaCaptureTarget(i, targets[i]);
+         }
++#endif
+     }
+     hudTarget = true;
+     const int selected = page.load();
+@@ -434,11 +454,13 @@ extern "C" void DualScreen_Draw(PlayState* play) {
+             CLOSE_DISPS(play->state.gfxCtx);
+             if (Player_DrawDashboardDoll(play, yaw)) {
+                 cached = key;
++#ifdef __ANDROID__
+                 char trace[PROP_VALUE_MAX] = {};
+                 if (__system_property_get("log.tag.2ShipPortrait", trace) && trace[0] == 'D') {
+                     __android_log_print(ANDROID_LOG_DEBUG, "2ShipPortrait", "Rendered form %d, yaw %d",
+                                         p->transformation, yaw);
+                 }
++#endif
+             } else {
+                 cached.reset();
+                 drawDoll = false;
+@@ -457,6 +479,37 @@ extern "C" void DualScreen_Draw(PlayState* play) {
+     Gfx_SetupDL39_Overlay(play->state.gfxCtx);
+     CLOSE_DISPS(play->state.gfxCtx);
+ 
++#if defined(__IOS__)
++    // Draw the same column-major pause artwork used by Android directly into
++    // the HUD target. The texture manager handles HD replacements.
++    if (selected < 4) {
++        auto tiles = selected == 0 ? sMapPageBgTextures : selected == 3 ? sQuestPageBgTextures :
++                     selected == 2 ? sMaskPageBgTextures : sItemPageBgTextures;
++        static Gfx sheets[2][512];
++        static unsigned sheetIndex;
++        auto* start = sheets[sheetIndex++ & 1];
++        auto* list = start;
++        gDPSetCombineMode(list++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
++        gDPSetPrimColor(list++, 0, 0, 235, 210, 154, 255);
++        for(int i=0; i<15; ++i) {
++            if (!tiles[i]) continue;
++            list=Gfx_DrawTexRectIA8(list,tiles[i],80,32,70+80*(i/5),80+32*(i%5),80,32,1024,1024);
++        }
++        gDPPipeSync(list++);
++        if(selected==0 && !dungeonMap) {
++            // Keep the map frame and clear the dungeon-specific artwork.
++            gDPSetCycleType(list++,G_CYC_FILL);
++            gDPSetFillColor(list++,0x10851085);
++            gDPFillRectangle(list++,82,101,297,227);
++            gDPPipeSync(list++);
++        }
++        gSPEndDisplayList(list++);
++        OPEN_DISPS(play->state.gfxCtx);
++        gSPDisplayList(OVERLAY_DISP++,start);
++        Gfx_SetupDL39_Overlay(play->state.gfxCtx);
++        CLOSE_DISPS(play->state.gfxCtx);
++    }
++#endif
+     DualScreen_DrawHud(play);
+     if (selected == 4 && CHECK_QUEST_ITEM(QUEST_BOMBERS_NOTEBOOK)) {
+         if (bookFramebuffer < 0)
+@@ -584,6 +637,7 @@ extern "C" void DualScreen_Draw(PlayState* play) {
+ }
+ 
+ // Decode the pause frame outside the pause overlay's display lists. HD packs can
++#ifdef __ANDROID__
+ // retain the IA8 texture ID while supplying raw RGBA pixels at a larger size.
+ static const uint16_t* DashboardPaper(int selected, int& key) {
+     constexpr int width = 240 * Scale, height = 160 * Scale;
+@@ -662,6 +716,7 @@ static const uint16_t* DashboardPaper(int selected, int& key) {
+     }
+     return sheet.data();
+ }
++#endif
+ 
+ extern "C" void DualScreen_PreparePass(int finalPass) {
+     for (auto* range : { &dashboardRange, &clockRange }) {
+@@ -675,6 +730,7 @@ extern "C" void DualScreen_PreparePass(int finalPass) {
+     }
+ }
+ 
++#ifdef __ANDROID__
+ extern "C" void DualScreen_Publish() {
+     if (!enabled || !surface) {
+         DashboardRenderer::Reset();
+@@ -758,6 +814,9 @@ extern "C" JNIEXPORT jint JNICALL Java_com_twoshipfork_mm_DualScreen_frame(JNIEn
+     return result;
+ }
+ 
++#else
++#include "DuoIOS.inc"
++#endif
+ #include "MobileSettingsFields.h"
+ std::vector<MobileSettingField> MobileDualScreenFields(){
+     std::vector<MobileSettingField> out;
+@@ -771,27 +830,36 @@ std::vector<MobileSettingField> MobileDualScreenFields(){
+         };
+         out.push_back(std::move(f));
+     };
++#ifdef __IOS__
++    toggle("gSettings.DualScreen.Enabled","Enable Dual Screen","Show gameplay and the dashboard together in portrait.",1,true);
++    toggle("gSettings.DualScreen.SwapScreens","Swap Screens","Put the dashboard above gameplay in portrait.",0);
++#else
+     toggle("gSettings.DualScreen.Enabled","Enable Dual Screen","Show the dashboard on a connected secondary display.",0,true);
+-    toggle("gSettings.DualScreen.ShowTopHud","Show HUD on top screen","Keep the HUD visible on the gameplay screen.",0);
+-    toggle("gSettings.DualScreen.LiveMap","Show live map","Show the live map on the lower screen.",1);
+-    toggle("gSettings.DualScreen.ControllerShortcut","Use L3 for lower screen","Press the left stick to navigate the lower screen.",0);
+-    MobileSettingField nav{"Navigate Lower Screen","Use L/R for tabs, the D-pad to choose, A to assign, and B to return.","Controller"};
++#endif
++    toggle("gSettings.DualScreen.ShowTopHud","Show HUD on gameplay screen","Keep the HUD visible on the gameplay screen.",0);
++    toggle("gSettings.DualScreen.LiveMap","Show live map","Show the live map on the dashboard.",1);
++    toggle("gSettings.DualScreen.ControllerShortcut","Use L3 for dashboard","Press the left stick to navigate the dashboard.",0);
++    MobileSettingField nav{"Navigate Dashboard","Use L/R for tabs, the D-pad to choose, A to assign, and B to return.","Controller"};
+     nav.disabled=!surface || !enabled;
+-    if(nav.disabled)nav.help="Enable Dual Screen with a secondary display connected first.";
++    if(nav.disabled)nav.help="Enable Dual Screen and open the dashboard first.";
+     nav.run=[] {if(!surface || !enabled)return;if(auto menu=Ship::Context::GetRawInstance()->GetWindow()->GetGui()->GetMenu())menu->Hide();controller=focusRequested=true;};
+     out.push_back(std::move(nav));return out;
+ }
+ void DrawDualScreenOptions() {
+-    bool value = CVarGetInteger("gSettings.DualScreen.Enabled", 0);
++    bool value = CVarGetInteger("gSettings.DualScreen.Enabled", DuoDefault);
+     if (ImGui::Checkbox("Enable Dual Screen", &value)) {
+         CVarSetInteger("gSettings.DualScreen.Enabled", value);
+         enabled = value;
+         Ship::Context::GetRawInstance()->GetWindow()->GetGui()->SaveConsoleVariablesNextFrame();
+     }
+     ImGui::TextWrapped("Show Map, Items, Masks and Quest on a connected secondary display.");
+-    for (auto [key, label, fallback] : { std::tuple{"gSettings.DualScreen.ShowTopHud", "Show HUD on top screen", 0},
++    for (auto [key, label, fallback] : {
++#ifdef __IOS__
++        std::tuple{"gSettings.DualScreen.SwapScreens", "Swap Screens", 0},
++#endif
++        std::tuple{"gSettings.DualScreen.ShowTopHud", "Show HUD on gameplay screen", 0},
+                                          std::tuple{"gSettings.DualScreen.LiveMap", "Show live map", 1},
+-                                         std::tuple{"gSettings.DualScreen.ControllerShortcut", "Use L3 for lower screen", 0} }) {
++                                         std::tuple{"gSettings.DualScreen.ControllerShortcut", "Use L3 for dashboard", 0} }) {
+         bool checked = CVarGetInteger(key, fallback);
+         if (ImGui::Checkbox(label, &checked)) {
+             CVarSetInteger(key, checked);
+@@ -799,7 +867,7 @@ void DrawDualScreenOptions() {
+         }
+     }
+     ImGui::BeginDisabled(!surface || !enabled);
+-    if (ImGui::Button("Navigate Lower Screen")) {
++    if (ImGui::Button("Navigate Dashboard")) {
+         if (auto menu = Ship::Context::GetRawInstance()->GetWindow()->GetGui()->GetMenu()) menu->Hide();
+         controller = focusRequested = true;
+     }
+diff --git a/mm/2s2h/BenGui/DualScreen.h b/mm/2s2h/BenGui/DualScreen.h
+index fa76a0419..11888be30 100644
+--- a/mm/2s2h/BenGui/DualScreen.h
++++ b/mm/2s2h/BenGui/DualScreen.h
+@@ -1,5 +1,5 @@
+ #pragma once
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+ #ifdef __cplusplus
+ extern "C" {
+ #endif
+diff --git a/mm/2s2h/BenGui/DuoIOS.inc b/mm/2s2h/BenGui/DuoIOS.inc
+new file mode 100644
+index 000000000..f9a5801e4
+--- /dev/null
++++ b/mm/2s2h/BenGui/DuoIOS.inc
+@@ -0,0 +1,222 @@
++// Metal uses the same capture display lists as Android. Texture handles remain
++// owned by the rendering backend and are looked up again on every presentation.
++namespace {
++float gameFraction=1, gameTop=0;
++int displayed=-1;
++bool hasMap=false, hasDoll=false, hasClock=false, indoor=false;
++}
++extern "C" float DuoGameTop(){return gameTop;}
++extern "C" float DuoGameHeight(){return gameFraction;}
++extern "C" bool DuoClear(int id){
++    return id>=0 && (id==mapFramebuffer || id==dollFramebuffer || id==clockFramebuffer || id==bookFramebuffer);
++}
++extern "C" void DualScreen_Publish(){
++    if(!pending || !surface || !enabled) return;
++    pending=false;
++    displayed=renderedPage;
++    hasMap=drawMap;
++    hasDoll=drawDoll;
++    hasClock=clockCaptured;
++    indoor=dungeonMap;
++    inventory[97]=displayed;
++    ready=true;
++}
++extern "C" void DuoLayout(float* width,float* height,bool paint){
++    float w=*width,h=*height;
++    bool active=w>0 && h>w && gPlayState && gSaveContext.gameMode==GAMEMODE_NORMAL && CVarGetInteger("gSettings.DualScreen.Enabled",1);
++    if(!active){
++        // The file picker and title have a minimum 4:3 composition.
++        if(w>0 && h>w){
++            *height=w*.75f;
++            if(paint){
++                auto p=ImGui::GetCursorScreenPos();
++                ImGui::GetWindowDrawList()->AddRectFilled(p,{p.x+w,p.y+h},IM_COL32(10,15,24,255));
++                ImGui::SetCursorPosY(ImGui::GetCursorPosY()+(h-*height)*.5f);
++            }
++        }
++        surface=false;
++        gameFraction=1;
++        gameTop=0;
++        ready=false;
++        focused=focusRequested=false;
++        if(controller.exchange(false)) drain=true;
++        return;
++    }
++    surface=true;
++    *height=std::min(h*.5f,w*.75f);
++    gameFraction=*height/h;
++    const float lower=h-*height;
++    const bool swapped=CVarGetInteger("gSettings.DualScreen.SwapScreens",0)!=0;
++    gameTop=swapped ? lower/h : 0;
++    if(!paint) return;
++    auto origin=ImGui::GetCursorScreenPos();
++    if(swapped) ImGui::SetCursorPosY(ImGui::GetCursorPosY()+lower);
++    else origin.y+=*height;
++    auto* dl=ImGui::GetWindowDrawList();
++    dl->AddRectFilled(origin,{origin.x+w,origin.y+lower},IM_COL32(10,15,24,255));
++    if(!ready || displayed<0) return;
++    auto renderer=Interpreter();
++    if(!renderer) return;
++    auto api=renderer->GetCurrentRenderingAPI();
++    const float scale=std::min(w/320.f,lower/305.f);
++    origin.x+=(w-320*scale)/2;
++    origin.y+=(lower-305*scale)/2;
++    auto pt=[&](float x,float y){return ImVec2(origin.x+x*scale,origin.y+y*scale);};
++    dl->AddRectFilled(pt(0,0),pt(320,262),IM_COL32(16,16,16,255));
++    dl->AddLine(pt(0,262),pt(320,262),IM_COL32(68,87,96,255),scale);
++    const ImU32 gold=IM_COL32(255,212,118,255),white=IM_COL32(224,232,239,255);
++    auto label=[&](float x,float y,const char* text,float size,ImU32 color){
++        auto font=ImGui::GetFont();
++        float pixels=size*scale;
++        auto extent=font->CalcTextSizeA(pixels,10000,0,text);
++        auto pos=pt(x,y);
++        pos.x-=extent.x/2;pos.y-=extent.y/2;
++        dl->AddText(font,pixels,pos,color,text);
++    };
++    auto layer=[&](int id,float l,float t,float r,float b,float x,float y,float X,float Y){
++        if(id<0) return;
++        auto tex=api->GetFramebufferTextureId(id);
++        if(tex) dl->AddImage(reinterpret_cast<ImTextureID>(tex),pt(x,y),pt(X,Y),{l/320,t/240},{r/320,b/240});
++    };
++    auto mouse=ImGui::GetIO().MousePos;
++    float x=(mouse.x-origin.x)/scale,y=(mouse.y-origin.y)/scale;
++    bool safe=inventory[83] && !Ship::Context::GetRawInstance()->GetWindow()->GetGui()->GetMenuOrMenubarVisible();
++    bool tap=safe && ImGui::IsMouseClicked(0) && x>=0 && x<320 && y>=0 && y<296;
++    static int slot=-1, target=0, cursor=0, session=-1, scene=-1;
++    static unsigned previous=0;
++    if(session!=inventory[95] || scene!=inventory[0]){
++        session=inventory[95];scene=inventory[0];slot=-1;cursor=0;
++    }
++    unsigned buttons=0;
++    if(safe && (inventory[84] || controller)){
++        for(int i=0;i<SDL_NumJoysticks();++i){
++            auto pad=SDL_GameControllerFromInstanceID(SDL_JoystickGetDeviceInstanceID(i));
++            if(!pad)continue;
++            // While playing, the only dashboard shortcut is L3.
++            if(SDL_GameControllerGetButton(pad,SDL_CONTROLLER_BUTTON_LEFTSTICK))
++                buttons|=1u<<SDL_CONTROLLER_BUTTON_LEFTSTICK;
++            if(!controller)continue;
++            for(auto k:{SDL_CONTROLLER_BUTTON_A,SDL_CONTROLLER_BUTTON_B,
++                        SDL_CONTROLLER_BUTTON_LEFTSHOULDER,SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,
++                        SDL_CONTROLLER_BUTTON_DPAD_UP,SDL_CONTROLLER_BUTTON_DPAD_DOWN,
++                        SDL_CONTROLLER_BUTTON_DPAD_LEFT,SDL_CONTROLLER_BUTTON_DPAD_RIGHT})
++                if(SDL_GameControllerGetButton(pad,k))buttons|=1u<<k;
++        }
++    }
++    unsigned edges=buttons&~previous;previous=buttons;
++    auto hit=[&](int k){return (edges&(1u<<k))!=0;};
++    auto leave=[&](){
++        if(controller.exchange(false))drain=true;
++        focused=focusRequested=false;slot=-1;
++    };
++    if(!safe || slot>=0 && slot/24+1!=displayed)leave();
++    if(inventory[84] && hit(SDL_CONTROLLER_BUTTON_LEFTSTICK)){
++        if(controller)leave();else controller=focusRequested=true;
++    }
++    int dx=0,dy=0,change=0;
++    bool accept=false;
++    if(controller){
++        if(hit(SDL_CONTROLLER_BUTTON_B)){if(slot>=0)slot=-1;else leave();}
++        dx=int(hit(SDL_CONTROLLER_BUTTON_DPAD_RIGHT))-int(hit(SDL_CONTROLLER_BUTTON_DPAD_LEFT));
++        dy=int(hit(SDL_CONTROLLER_BUTTON_DPAD_DOWN))-int(hit(SDL_CONTROLLER_BUTTON_DPAD_UP));
++        change=int(hit(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER))-int(hit(SDL_CONTROLLER_BUTTON_LEFTSHOULDER));
++        accept=hit(SDL_CONTROLLER_BUTTON_A);
++    }
++    int next=page.load();
++    if(tap && y>=262)next=int(x/64);
++    if(change)next=(next+change+5)%5;
++    if(next!=page){page=next;slot=-1;cursor=0;songCursor=-1;}
++    const char* tabs[]={"Map","Items","Masks","Quest","Notebook"};
++    for(int i=0;i<5;i++){
++        const bool on=i==next;
++        auto left=pt(i*64+2,265),right=pt(i*64+62,295);
++        dl->AddRectFilled(left,right,on?IM_COL32(52,67,90,255):IM_COL32(27,35,46,255),4*scale);
++        dl->AddRect(left,right,on?IM_COL32(216,189,117,255):IM_COL32(104,116,130,255),4*scale,0,scale);
++        label(i*64+32,280,tabs[i],11,on?IM_COL32(255,230,167,255):white);
++    }
++    if(next!=displayed)return;
++    if(next==4){
++        if(!(inventory[QuestFlags]&(1<<QUEST_BOMBERS_NOTEBOOK))){
++            label(160,128,"Notebook not acquired",13,white);return;
++        }
++        layer(bookFramebuffer,19,11,301,169.5f,6,9,294,171);
++        if(tap && x>=6 && x<294 && y>=9 && y<171){
++            bookX=38+(x-6)*564/288;bookY=22+(y-9)*317/162;
++        }
++        if(dy || dx || (tap && x>=294 && y<171)){
++            bookX=-5;bookY=inventory[113]+(dy?dy:dx?dx*4:(y<90?-1:1));
++        }
++        label(306,48,"Up",10,gold);label(306,132,"Dn",10,gold);
++        if(descriptionSlot==inventory[112] && descriptionSlot>=0)
++            dl->AddText(ImGui::GetFont(),11*scale,pt(16,179),white,description.c_str(),nullptr,288*scale);
++        return;
++    }
++    layer(framebuffer,0,16,150,54,10,4,160,42);
++    layer(framebuffer,70,80,310,240,32,91.333f,288,262);
++    if(hasClock)layer(clockFramebuffer,75,176,245,240,96,45,224,93);
++    char count[48];snprintf(count,sizeof(count),"%d",inventory[52]);
++    layer(framebuffer,25,205,43,223,244,70,261,87);
++    label(275,79,count,11,IM_COL32(192,237,140,255));
++    int n=inventory[1]==7?7:3;
++    const char* names[]={"C-L","C-D","C-R","D-R","D-L","D-D","D-U"};
++    for(int i=0;i<n;i++){
++        int* r=inventory.data()+55+4*i;
++        float cx=170+22*i;
++        layer(framebuffer,r[0],r[1],r[0]+r[2],r[1]+r[3],cx-10,6,cx+10,26);
++        label(cx,33,names[i],8,white);
++    }
++    float u=70+(x-32)*.9375f,v=80+(y-91.333f)*.9375f;
++    if(next==1 || next==2){
++        if(slot<0)cursor=(cursor+dx+6*dy+24)%24;
++        else target=(target+dx+dy+n)%n;
++        bool grid=tap && u>=94 && u<286 && v>=102 && v<230;
++        if(grid)cursor=int((u-94)/32)+6*int((v-102)/32);
++        if(grid || (accept && slot<0)){
++            int candidate=cursor+(next==2?24:0);
++            slot=(candidate==slot || inventory[2+candidate]==ITEM_NONE)?-1:candidate;
++            focusRequested=controller || slot>=0;
++        }else if(slot>=0 && (accept || (tap && y>=45 && y<90))){
++            if(!accept)target=int(x*n/320);
++            request={slot,target,inventory[0],inventory[slot+2]};
++            inventory[54]=0;slot=-1;
++        }
++        for(int i=0;i<24;i++){
++            float left=57.6f+34.13333f*(i%6),top=114.8f+34.13333f*(i/6);
++            bool selected=(slot>=0 && slot%24==i)||(controller && cursor==i);
++            if(selected)dl->AddRect(pt(left,top),pt(left+33,top+33),gold,4*scale,0,scale*2);
++        }
++        if(slot>=0){
++            dl->AddRectFilled(pt(0,45),pt(320,89),IM_COL32(26,40,53,255));
++            for(int i=0;i<n;i++)label((i+.5f)*320/n,67,names[i],13,target==i?gold:white);
++        }
++    }else if(next==3){
++        if(dx||dy)cursor=(cursor+dx+6*dy+12)%12;
++        for(int i=0;i<12;i++){
++            int q=QUEST_SONG_SONATA+i;
++            float a=190+sQuestVtxRectLeft[q],b=160-sQuestVtxRectTop[q];
++            if((tap && u>=a && u<a+20 && v>=b && v<b+20)||(controller && cursor==i && (dx||dy||accept)))
++                songCursor=inventory[Songs+i]>=0?i:-1;
++        }
++    }else if(indoor){
++        if(hasMap)layer(mapFramebuffer,0,0,320,240,121,130,285,253);
++        int total=0,index=0;
++        for(int i=0;i<5;i++)total+=inventory[88+i]!=0;
++        for(int i=4;i>=0;i--)if(inventory[88+i]){
++            int cx=30+(total<=3?94:74+40*(index/3)),cy=106+17*(index%3);
++            if((tap && fabs(u-cx)<17 && v>=cy && v<cy+17) ||
++               ((dx||dy) && index==(cursor+dx+dy+total)%total))floorRequest=i;
++            ++index;
++        }
++        if(total)cursor=(cursor+dx+dy+total)%total;
++        snprintf(count,sizeof(count),"%d keys   %d fairies",inventory[SmallKeys],inventory[Fairies]);
++        label(159,251,count,10,gold);
++    }else{
++        if(hasMap)layer(mapFramebuffer,80,40,240,200,170,123,274,227);
++        if(hasDoll)layer(dollFramebuffer,88,0,232,240,94,116,170,242);
++        for(int i=0;i<5;i++)
++            dl->AddRect(pt(54,121+24.53f*i),pt(82,146+24.53f*i),IM_COL32(216,189,117,130),3*scale,0,scale);
++        if(dx)dollYaw.fetch_add(4096*dx);
++        if(safe && x>=94 && x<=180 && y>=111 && y<=240 && ImGui::IsMouseDragging(0))
++            dollYaw.fetch_add(int(ImGui::GetIO().MouseDelta.x*320/scale));
++    }
++}
+diff --git a/mm/2s2h/BenGui/HudEditor.cpp b/mm/2s2h/BenGui/HudEditor.cpp
+index ac6c3847b..f31925dca 100644
+--- a/mm/2s2h/BenGui/HudEditor.cpp
++++ b/mm/2s2h/BenGui/HudEditor.cpp
+@@ -52,7 +52,7 @@ extern "C" int TwoShipTouchHudActive(void);
+ extern "C" int TwoShipClassicTouchVisible(void);
+ #endif
+ static bool IntegratedTouchCorners() {
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+     if (DualScreen_HudTarget()) return false;
+ #endif
+ #if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+@@ -76,7 +76,7 @@ static bool IntegratedTouchCorners() {
+ #endif
+ }
+ extern "C" bool HudEditor_ShouldOverrideDraw() {
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+     if (DualScreen_HudTarget() && hudEditorActiveElement == HUD_EDITOR_ELEMENT_MINIMAP) return false;
+ #endif
+     s16 x, y;
+diff --git a/mm/2s2h/BenGui/MobileMenu.inc b/mm/2s2h/BenGui/MobileMenu.inc
+index e6fc0000e..d3ffe8335 100644
+--- a/mm/2s2h/BenGui/MobileMenu.inc
++++ b/mm/2s2h/BenGui/MobileMenu.inc
+@@ -360,7 +360,7 @@ void Menu::DrawMobileSettings() {
+             fields({ f }, search);
+             return;
+         }
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+         if (q.second == "Dual Screen") {
+             fields(::MobileDualScreenFields(), search);
+             return;
+diff --git a/mm/2s2h/BenGui/MobileMenuIcons.inc b/mm/2s2h/BenGui/MobileMenuIcons.inc
+index abfdbebe1..f9484606c 100644
+--- a/mm/2s2h/BenGui/MobileMenuIcons.inc
++++ b/mm/2s2h/BenGui/MobileMenuIcons.inc
+@@ -34,10 +34,10 @@ static const char* MobileRowIcon(const MobileRow& r, std::string_view page) {
+     if(group=="Manage presets")return name=="Create preset"?ICON_FA_FLOPPY_O:ICON_FA_FOLDER_OPEN;
+     static constexpr Entry specific[]{
+         {"Mobile Touch Menu",ICON_FA_HAND_POINTER_O}, {"Menu Scale",ICON_FA_EXPAND},
+-        {"Move and Resize Touch Controls",ICON_FA_ARROWS}, {"Enable Dual Screen",ICON_FA_CLONE},
+-        {"Show live map",ICON_FA_MAP_O}, {"Navigate Lower Screen",ICON_FA_GAMEPAD},
+-        {"Use L3 for lower screen",ICON_FA_GAMEPAD}, {"Minimap and Rupees",ICON_FA_EXCHANGE},
+-        {"Show HUD on top screen",ICON_FA_DESKTOP}, {"Current Data Folder",ICON_FA_FOLDER_OPEN},
++        {"Move and Resize Touch Controls",ICON_FA_ARROWS}, {"Enable Dual Screen",ICON_FA_CLONE}, {"Swap Screens",ICON_FA_EXCHANGE},
++        {"Show live map",ICON_FA_MAP_O}, {"Navigate Dashboard",ICON_FA_GAMEPAD},
++        {"Use L3 for dashboard",ICON_FA_GAMEPAD}, {"Minimap and Rupees",ICON_FA_EXCHANGE},
++        {"Show HUD on gameplay screen",ICON_FA_DESKTOP}, {"Current Data Folder",ICON_FA_FOLDER_OPEN},
+         {"Version",ICON_FA_INFO_CIRCLE}, {"about",ICON_FA_INFO_CIRCLE}, {"Back to categories",ICON_FA_ARROW_LEFT},
+         {"Gyro Source",ICON_FA_GAMEPAD}, {"Recalibrate Gyro",ICON_FA_UNDO},
+         {"Apple TV Sync",ICON_FA_CLOUD}, {"Enable Mods",ICON_FA_PUZZLE_PIECE},
+diff --git a/mm/2s2h/BenGui/MobileSettingsFields.h b/mm/2s2h/BenGui/MobileSettingsFields.h
+index e279fce6f..738bd4bd0 100644
+--- a/mm/2s2h/BenGui/MobileSettingsFields.h
++++ b/mm/2s2h/BenGui/MobileSettingsFields.h
+@@ -27,6 +27,6 @@ std::vector<MobileSettingField> MobileTimeSplitFields();
+ std::vector<MobileSettingField> MobileEventLogFields();
+ std::vector<MobileSettingField> MobileCollisionFields();
+ std::vector<MobileSettingField> MobileTouchFields(bool assignments);
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+ std::vector<MobileSettingField> MobileDualScreenFields();
+ #endif
+diff --git a/mm/2s2h/BenPort.cpp b/mm/2s2h/BenPort.cpp
+index 01164bd32..76462bdd0 100644
+--- a/mm/2s2h/BenPort.cpp
++++ b/mm/2s2h/BenPort.cpp
+@@ -35,6 +35,9 @@
+ 
+ #ifdef __APPLE__
+ #include <SDL_scancode.h>
++#if defined(__IOS__) && !defined(__TVOS__)
++#include <pthread/qos.h>
++#endif
+ #if defined(__IOS__) || defined(__TVOS__)
+ void TwoShipCheckForUpdate();
+ #endif
+@@ -83,6 +86,8 @@ CrowdControl* CrowdControl::Instance;
+ #if !defined(__TVOS__)
+ #include "../ios/TwoShipCloudDrive.h"
+ #include "../ios/TwoShipIOSSetup.h"
++#include <thread>
++bool TwoShipIOS_GameplaySuspended();
+ #include "../ios/TwoShipIOSTouchControls.h"
+ #endif
+ #if defined(__TVOS__)
+@@ -876,7 +881,10 @@ void OTRGlobals::Initialize() {
+                                               CVarGetInteger("gSettings.AutoCaptureMouse", 1));
+     context->GetWindow()->SetForceCursorVisibility(CVarGetInteger("gSettings.CursorVisibility", 0));
+ 
+-    context->InitAudio({ .SampleRate = 32000, .SampleLength = 1024, .DesiredBuffered = 1680 });
++    context->InitAudio({ .SampleRate = 32000, .SampleLength = 1024, .DesiredBuffered = 3072 });
++#if defined(__IOS__) && !defined(__TVOS__)
++    TwoShipIOS_ObserveAudio(context->GetAudio());
++#endif
+ 
+     SPDLOG_INFO("Starting 2 Ship 2 Harkinian version {} (Branch: {} | Commit: {})", (char*)gBuildVersion,
+                 (char*)gGitBranch, (char*)gGitCommitHash);
+@@ -1046,6 +1054,9 @@ static struct {
+ } audio;
+ 
+ void OTRAudio_Thread() {
++#if defined(__IOS__) && !defined(__TVOS__)
++    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
++#endif
+     while (audio.running) {
+         {
+             std::unique_lock<std::mutex> Lock(audio.mutex);
+@@ -1320,7 +1331,31 @@ extern "C" uint64_t GetUnixTimestamp() {
+     return now;
+ }
+ 
++#if defined(__IOS__) && !defined(__TVOS__)
++extern "C" void TwoShipResetPacing();
++extern "C" bool TwoShipSkipLatePass(int rate);
++static void WaitForIOSGameplay() {
++    if (!TwoShipIOS_GameplaySuspended()) return;
++    auto window = OTRGlobals::Instance->context->GetWindow();
++    const auto start = osGetTime();
++    const auto frame = gPlayState ? gPlayState->gameplayFrames : 0;
++    SPDLOG_INFO("2Ship gameplay suspended at frame {}", frame);
++    // SDL pumps the UIKit run loop. Keep servicing it so foreground, rotation
++    // and controller notifications still arrive without simulating any frames.
++    while (TwoShipIOS_GameplaySuspended() && window->IsRunning()) {
++        std::this_thread::sleep_for(std::chrono::milliseconds(16));
++        window->HandleEvents();
++    }
++    TwoShipResetPacing();
++    SPDLOG_INFO("2Ship gameplay released at frame {}, game clock advanced {} ticks",
++                gPlayState ? gPlayState->gameplayFrames : 0, osGetTime() - start);
++}
++#endif
++
+ extern "C" void Graph_StartFrame() {
++#if defined(__IOS__) && !defined(__TVOS__)
++    WaitForIOSGameplay();
++#endif
+ #ifndef __WIIU__
+     using Ship::KbScancode;
+     int32_t dwScancode = OTRGlobals::Instance->context->GetWindow()->GetLastScancode();
+@@ -1444,6 +1479,7 @@ void RunCommands(Gfx* Commands, int time, int step, int denom, int count) {
+     // Process window events for resize, mouse, keyboard events
+     wnd->HandleEvents();
+ #if defined(__IOS__) && !defined(__TVOS__)
++    WaitForIOSGameplay();
+     UpdateIOSTouchMenu();
+ #endif
+ 
+@@ -1455,10 +1491,18 @@ void RunCommands(Gfx* Commands, int time, int step, int denom, int count) {
+     ImGui::PushStyleColor(ImGuiCol_TitleBgActive, UIWidgets::ColorValues.at(themeColor));
+     for (int i = 0; i < count; i++) {
+         time += step;
++#if defined(__IOS__) && !defined(__TVOS__)
++        // Only shed overdue interior interpolation work. Always run the first
++        // and final passes, all simulation updates and every audio batch.
++        if (i > 0 && i + 1 < count && TwoShipSkipLatePass(denom)) {
++            ++intp->mInterpolationIndex;
++            continue;
++        }
++#endif
+         std::unordered_map<Mtx*, MtxF> mtx_replacements =
+             (time == denom) ? std::unordered_map<Mtx*, MtxF>() : FrameInterpolation_Interpolate((float)time / denom);
+         intp->mInterpolationT = (float)time / denom;
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+         DualScreen_PreparePass(i == count - 1);
+ #endif
+         wnd->DrawAndRunGraphicsCommands(Commands, mtx_replacements);
+@@ -1516,7 +1560,7 @@ extern "C" void Graph_ProcessGfxCommands(Gfx* commands) {
+     }
+ 
+     RunCommands(commands, start_time, step, next_original_frame, count);
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+     DualScreen_Publish();
+ #endif
+ 
+@@ -2389,14 +2433,14 @@ extern "C" void OTRControllerCallback(uint8_t rumble) {
+ }
+ 
+ extern "C" float OTRGetAspectRatio() {
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+     if (DualScreen_HudTarget()) return 4.0f / 3.0f;
+ #endif
+     return Ship::Context::GetRawInstance()->GetWindow()->GetAspectRatio();
+ }
+ 
+ extern "C" float OTRGetDimensionFromLeftEdge(float v) {
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+     if (DualScreen_HudTarget()) return v;
+ #endif
+     auto fastWnd = std::dynamic_pointer_cast<Fast::Fast3dWindow>(Ship::Context::GetRawInstance()->GetWindow());
+@@ -2413,7 +2457,7 @@ extern "C" float OTRGetDimensionFromLeftEdge(float v) {
+ }
+ 
+ extern "C" float OTRGetDimensionFromRightEdge(float v) {
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+     if (DualScreen_HudTarget()) return v;
+ #endif
+     auto fastWnd = std::dynamic_pointer_cast<Fast::Fast3dWindow>(Ship::Context::GetRawInstance()->GetWindow());
+diff --git a/mm/2s2h/Enhancements/Camera/FreeLook.cpp b/mm/2s2h/Enhancements/Camera/FreeLook.cpp
+index d03321e23..893a544e4 100644
+--- a/mm/2s2h/Enhancements/Camera/FreeLook.cpp
++++ b/mm/2s2h/Enhancements/Camera/FreeLook.cpp
+@@ -146,11 +146,12 @@ bool Camera_FreeLook(Camera* camera, TouchFreeLook::Delta swipe) {
+     int8_t rightStickX;
+     int8_t rightStickY;
+     GetFreeLookStick(&rightStickX, &rightStickY);
+-    // One short screen edge of travel is half a turn, independent of frame rate.
+-    f32 yawDiff = (-rightStickX * 10.0f - swipe.x * 32768.0f) *
+-                  (CVarGetFloat("gEnhancements.Camera.RightStick.CameraSensitivity.X", 1.0f));
+-    f32 pitchDiff = (rightStickY * 10.0f - swipe.y * 32768.0f) *
+-                    (CVarGetFloat("gEnhancements.Camera.RightStick.CameraSensitivity.Y", 1.0f));
++    // At 100%, dragging the short edge of the screen turns the camera 180 degrees.
++    const float swipeScale = 32768.0f * CVarGetFloat(TouchFreeLook::Sensitivity, TouchFreeLook::DefaultSensitivity);
++    f32 yawDiff = -rightStickX * 10.0f * CVarGetFloat("gEnhancements.Camera.RightStick.CameraSensitivity.X", 1.0f)
++                  - swipe.x * swipeScale;
++    f32 pitchDiff = rightStickY * 10.0f * CVarGetFloat("gEnhancements.Camera.RightStick.CameraSensitivity.Y", 1.0f)
++                    - swipe.y * swipeScale;
+ 
+ #ifdef __ANDROID__
+     if (Ship::Mobile::IsUsingTouchscreenControls()) {
+diff --git a/mm/2s2h/Enhancements/Camera/TouchFreeLook.h b/mm/2s2h/Enhancements/Camera/TouchFreeLook.h
+index dd7fc090c..a4f635d63 100644
+--- a/mm/2s2h/Enhancements/Camera/TouchFreeLook.h
++++ b/mm/2s2h/Enhancements/Camera/TouchFreeLook.h
+@@ -4,6 +4,8 @@
+ 
+ namespace TouchFreeLook {
+ constexpr const char* Mode = "gSettings.TouchControls.FreeLookMode";
++constexpr const char* Sensitivity = "gSettings.TouchControls.SwipeSensitivity";
++constexpr float DefaultSensitivity = 1.10f;
+ struct Delta {
+     float x = 0, y = 0;
+ };
+diff --git a/mm/ios/Info.plist.in b/mm/ios/Info.plist.in
+index 03230c9eb..2913bc7da 100644
+--- a/mm/ios/Info.plist.in
++++ b/mm/ios/Info.plist.in
+@@ -66,11 +66,13 @@
+     <string>UIWhitePointAdaptivityStyleGame</string>
+     <key>UISupportedInterfaceOrientations</key>
+     <array>
++        <string>UIInterfaceOrientationPortrait</string>
+         <string>UIInterfaceOrientationLandscapeLeft</string>
+         <string>UIInterfaceOrientationLandscapeRight</string>
+     </array>
+     <key>UISupportedInterfaceOrientations~ipad</key>
+     <array>
++        <string>UIInterfaceOrientationPortrait</string>
+         <string>UIInterfaceOrientationLandscapeLeft</string>
+         <string>UIInterfaceOrientationLandscapeRight</string>
+     </array>
+diff --git a/mm/ios/TwoShipIOSSetup.h b/mm/ios/TwoShipIOSSetup.h
+index 6633a9cae..0b86fc69e 100644
+--- a/mm/ios/TwoShipIOSSetup.h
++++ b/mm/ios/TwoShipIOSSetup.h
+@@ -1,6 +1,10 @@
+ #pragma once
+ 
+ #include <string>
++#include <memory>
++
++namespace Ship { class Audio; }
++void TwoShipIOS_ObserveAudio(std::weak_ptr<Ship::Audio> audio);
+ 
+ enum class TwoShipIOSSetupAction { Waiting, OpenPicker, ArchivePicked, Cancelled, Exit, Unavailable };
+ 
+diff --git a/mm/ios/TwoShipIOSSetup.mm b/mm/ios/TwoShipIOSSetup.mm
+index f306de8d5..bb8346c15 100644
+--- a/mm/ios/TwoShipIOSSetup.mm
++++ b/mm/ios/TwoShipIOSSetup.mm
+@@ -8,6 +8,62 @@
+ #include <string_view>
+ #include <utility>
+ #include <zip.h>
++#import <AVFoundation/AVFoundation.h>
++#include "ship/audio/Audio.h"
++#include "ship/audio/CoreAudioAudioPlayer.h"
++
++extern "C" void TwoShipIOS_PauseGameClock(bool paused);
++
++namespace {
++std::atomic<bool> gameplaySuspended{false};
++void SetGameplaySuspended(bool paused) {
++    TwoShipIOS_PauseGameClock(paused);
++    gameplaySuspended.store(paused);
++}
++unsigned audioGeneration = 0;
++void UpdateAudio(std::weak_ptr<Ship::Audio> owner, bool active, unsigned generation, int retries) {
++    if (generation != audioGeneration) return;
++    auto audio = owner.lock();
++    if (!audio) return;
++    auto player = std::dynamic_pointer_cast<Ship::CoreAudioAudioPlayer>(audio->GetAudioPlayer());
++    if (!player) return;
++    if (!active) {
++        player->SetAppActive(false);
++        return;
++    }
++    if ([AVAudioSession.sharedInstance setActive:YES error:nil] && player->SetAppActive(true)) return;
++    if (retries > 0) {
++        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
++            UpdateAudio(owner, true, generation, retries-1);
++        });
++    } else {
++        NSLog(@"2Ship could not reactivate game audio");
++    }
++}
++}
++
++bool TwoShipIOS_GameplaySuspended() {
++    return gameplaySuspended.load();
++}
++
++void TwoShipIOS_ObserveAudio(std::weak_ptr<Ship::Audio> audio) {
++    // App-lifetime observers independent of touch style or controller connection.
++    static id pauseToken, resumeToken;
++    auto center = NSNotificationCenter.defaultCenter;
++    if (pauseToken) [center removeObserver:pauseToken];
++    if (resumeToken) [center removeObserver:resumeToken];
++    ++audioGeneration;
++    pauseToken = [center addObserverForName:UIApplicationWillResignActiveNotification
++        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification*) {
++            SetGameplaySuspended(true);
++            UpdateAudio(audio, false, ++audioGeneration, 0);
++        }];
++    resumeToken = [center addObserverForName:UIApplicationDidBecomeActiveNotification
++        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification*) {
++            UpdateAudio(audio, true, ++audioGeneration, 8);
++            SetGameplaySuspended(false);
++        }];
++}
+ 
+ namespace {
+ using Action = TwoShipIOSSetupAction;
+diff --git a/mm/ios/TwoShipIntegratedTouchControls.mm b/mm/ios/TwoShipIntegratedTouchControls.mm
+index 2b8edc270..bcf66bc53 100644
+--- a/mm/ios/TwoShipIntegratedTouchControls.mm
++++ b/mm/ios/TwoShipIntegratedTouchControls.mm
+@@ -1,3 +1,5 @@
++extern "C" float DuoGameHeight();
++extern "C" float DuoGameTop();
+ #import <UIKit/UIKit.h>
+ #import <CoreText/CoreText.h>
+ #include "TwoShipIntegratedTouchControls.h"
+@@ -113,6 +115,16 @@ - (void)setMenuVisible:(BOOL)visible {
+     if(_menuVisible!=visible) { _menuVisible=visible;[self cancelInputs];[self rebuild]; }
+ }
+ - (void)tick:(CADisplayLink*)link {
++    if (self.superview) {
++        CGRect area=self.superview.bounds;
++        area.origin.y+=area.size.height*DuoGameTop();
++        area.size.height*=DuoGameHeight();
++        if (!CGRectEqualToRect(self.frame,area)) {
++            [self cancelInputs];
++            self.frame=area;
++            [self setNeedsLayout];
++        }
++    }
+     if(_suspended||self.hidden||!self.window) return;
+     int next=TwoShipIntegratedState();
+     if(((next^_state)&255)!=0) {
+@@ -242,7 +254,8 @@ - (void)drawRect:(CGRect)rect {
+     }
+     for(auto& c:_layout.controls) {
+         if (_config.style==3 && (c.key=="pad" || TouchHud::DpadDirection(c.key))) continue;
+-        if (!_editing && _config.style==1 && c.stick==1) continue;
++        // Invisible sticks retain hit testing and appear in the layout editor.
++        if (!_editing && c.stick>=0) continue;
+         bool visible=_placement.visible(c.key),down=[self pressed:c.key];
+         if(!_editing&&(!visible||(((_state&1)||_menuVisible)&&c.key!="settings"&&c.key!="eye")))continue;
+ 
+@@ -309,6 +322,7 @@ - (void)drawRect:(CGRect)rect {
+     }
+ }
+ - (UIView*)hitTest:(CGPoint)point withEvent:(UIEvent*)event {
++    if(!CGRectContainsPoint(self.bounds,point))return nil;
+     if(_editing)return self;
+     if(_suspended||self.hidden||(_state & (1<<18)))return nil;
+     for(auto& c:_layout.controls) if(c.key!="pad"&&_placement.visible(c.key)&&c.stick<0&&c.bounds.contains(point.x,point.y)&&
+@@ -360,7 +374,7 @@ - (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+             [self moveStick:*chosen point:p];
+         } else TwoShipIntegratedButton(chosen->mask,YES);
+     }
+-    [self publish];[self setNeedsDisplay];
++    // Button state does not affect artwork. Layout and HUD changes invalidate it separately.
+ }
+ - (void)touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+     for(UITouch* touch in touches) {
+@@ -380,7 +394,7 @@ - (void)touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+             auto c=_layout.find(owner->second);if(c&&c->stick>=0)[self moveStick:*c point:p];
+         }
+     }
+-    [self setNeedsDisplay];
++    // Drag updates game input only. The editor already redraws on rebuild.
+ }
+ - (void)endTouches:(NSSet<UITouch*>*)touches cancelled:(BOOL)cancelled {
+     for(UITouch* touch in touches) {
+@@ -398,7 +412,6 @@ - (void)endTouches:(NSSet<UITouch*>*)touches cancelled:(BOOL)cancelled {
+         }
+         if(c)[self releaseControl:*c];_fingers.erase(owner);
+     }
+-    [self setNeedsDisplay];
+ }
+ - (void)touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event { [self endTouches:touches cancelled:NO]; }
+ - (void)touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event { [self endTouches:touches cancelled:YES]; }
+diff --git a/mm/src/code/padmgr.c b/mm/src/code/padmgr.c
+index d9c4f5ac7..69a90b6d0 100644
+--- a/mm/src/code/padmgr.c
++++ b/mm/src/code/padmgr.c
+@@ -493,7 +493,7 @@ void PadMgr_UpdateInputs(void) {
+ #if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+         extern void TwoShipMergeTouch(OSContPad*);
+         if (i == 0) TwoShipMergeTouch(&input->cur);
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+         extern int DualScreen_BlockInput(int neutral);
+         if (i == 0 && DualScreen_BlockInput(input->cur.button == 0 && ABS(input->cur.stick_x) < 12 &&
+                                             ABS(input->cur.stick_y) < 12)) {
+diff --git a/mm/src/code/z_map_disp.c b/mm/src/code/z_map_disp.c
+index be8562688..dd10e5b5f 100644
+--- a/mm/src/code/z_map_disp.c
++++ b/mm/src/code/z_map_disp.c
+@@ -1389,7 +1389,7 @@ void MapDisp_DrawMinimap(PlayState* play, s32 playerInitX, s32 playerInitZ, s32
+     if ((sMapDisp.mapDataScene != NULL) && ((s32)pauseCtx->state <= PAUSE_STATE_OPENING_2) && !R_MINIMAP_DISABLED &&
+         (play->interfaceCtx.minimapAlpha != 0)) {
+         if (!MapDisp_IsLocationMinimapBlocked(play) && (sSceneNumRooms != 0)) {
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+             // This layer is cropped by alpha on the lower display. Start at the
+             // center of its own target, not at the top screen's edited HUD edge.
+             extern int DualScreen_HudTarget(void);
+@@ -1420,7 +1420,7 @@ void MapDisp_DrawMinimap(PlayState* play, s32 playerInitX, s32 playerInitZ, s32
+                 }
+                 MapDisp_Minimap_DrawActors(play);
+             }
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+             sMapDisp.minimapCurX = savedX;
+             sMapDisp.minimapCurY = savedY;
+ #endif
+@@ -2190,7 +2190,7 @@ void MapDisp_DrawDungeonMap(PlayState* play) {
+     if (!MapDisp_SkipDrawDungeonMap(play)) MapDisp_DrawDungeonFloorContents(play);
+ }
+ 
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+ // Reuse the pause map's room, exit and compass lists. Never advance the real pause cursor.
+ int MapDisp_DashboardFloors(PlayState* play, int* labels) {
+     memset(labels, 0, 6 * sizeof(int));
+diff --git a/mm/src/code/z_parameter.c b/mm/src/code/z_parameter.c
+index 6f40ce53a..58aceb5ea 100644
+--- a/mm/src/code/z_parameter.c
++++ b/mm/src/code/z_parameter.c
+@@ -6090,7 +6090,7 @@ void Interface_DrawItemButtons(PlayState* play) {
+ #if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+     extern int TwoShipTouchHudActive(void);
+     if (TwoShipTouchHudActive()
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+         && !DualScreen_HudTarget()
+ #endif
+     ) return;
+@@ -6359,7 +6359,7 @@ s16 sDpadItemIconTop[] = {
+ extern int TwoShipTouchRect(int slot,float* x,float* y,float* size);
+ extern int TwoShipWindowIcon(const char* path,float x,float y,float w,float h,int alpha);
+ static int Interface_DrawTouchIcon(PlayState* play, TexturePtr texture, int slot) {
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+     if (DualScreen_HudTarget()) return 0;
+ #endif
+     float x,y,size;
+@@ -6380,7 +6380,7 @@ static int Interface_DrawTouchIcon(PlayState* play, TexturePtr texture, int slot
+ #if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+ extern int TwoShipTintedIcon(const char* path,float x,float y,float w,float h,int alpha,int tint,float offsetX);
+ static int Interface_DrawTouchAmmo(PlayState* play,int slot,int tens,int ones,int alpha,int tint) {
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+     if (DualScreen_HudTarget()) return 0;
+ #endif
+     float x,y,s;
+@@ -6751,7 +6751,7 @@ void Interface_DrawAmmoCount(PlayState* play, s16 button, s16 alpha) {
+ #if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+ // The B action text (Punch, etc.) is a different draw path from the B item icon.
+ static int Interface_DrawTouchBAction(PlayState* play, TexturePtr label) {
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+     if (DualScreen_HudTarget()) return 0;
+ #endif
+     float x, y, size;
+@@ -7094,7 +7094,7 @@ void Interface_DrawAButton(PlayState* play) {
+ #if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+     float tx,ty,ts;
+     int touchAction=TwoShipTouchRect(9,&tx,&ty,&ts);
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+     if (DualScreen_HudTarget()) touchAction = 0;
+ #endif
+     if (touchAction) {
+@@ -9446,7 +9446,7 @@ TexturePtr sStoryTLUTs[] = {
+     gStoryGiantsLeavingTLUT,
+ };
+ 
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+ void DualScreen_ResetView(PlayState* play) {
+     Interface_SetOrthoView(&play->interfaceCtx);
+     Gfx_SetupDL39_Overlay(play->state.gfxCtx);
+@@ -9543,7 +9543,7 @@ void Interface_Draw(PlayState* play) {
+         Interface_SetOrthoView(interfaceCtx);
+ 
+         GameInteractor_ExecuteOnInterfaceDrawStart();
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+         DualScreen_Draw(play);
+         const bool dashboardOnly = DualScreen_HideTop();
+ #else
+@@ -9616,7 +9616,7 @@ void Interface_Draw(PlayState* play) {
+             case SCENE_MITURIN:
+             case SCENE_HAKUGIN:
+             case SCENE_SEA:
+-                if (DUNGEON_KEY_COUNT(gSaveContext.mapIndex) >= 0) {
++                if (!dashboardOnly && DUNGEON_KEY_COUNT(gSaveContext.mapIndex) >= 0) {
+                     // Small Key Icon
+                     gDPPipeSync(OVERLAY_DISP++);
+                     gDPSetPrimColorOverride(OVERLAY_DISP++, 0, 0, 200, 230, 255, interfaceCtx->magicAlpha,
+@@ -10013,7 +10013,7 @@ void Interface_Draw(PlayState* play) {
+                                                       sMinigameCountdownTexWidths[sp2CE], 32, 0);
+                 }
+             } else {
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+                 DualScreen_DrawClock(play);
+ #else
+                 Interface_DrawClock(play);
+diff --git a/mm/src/code/z_play.c b/mm/src/code/z_play.c
+index b32c2f94e..bd4793831 100644
+--- a/mm/src/code/z_play.c
++++ b/mm/src/code/z_play.c
+@@ -409,7 +409,7 @@ Gfx* Play_SetFog(PlayState* this, Gfx* gfx) {
+ }
+ 
+ void Play_Destroy(GameState* thisx) {
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+     extern void DualScreen_ResetSession(void);
+     DualScreen_ResetSession();
+ #endif
+@@ -1626,14 +1626,14 @@ void Play_Main(GameState* thisx) {
+     {
+         GraphicsContext* gfxCtx = this->state.gfxCtx;
+ 
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+         extern void DualScreen_Update(PlayState*);
+         DualScreen_Update(this);
+ #endif
+         if (1) {
+             this->state.gfxCtx = NULL;
+         }
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+         extern int DualScreen_Paused(void);
+         if (!DualScreen_Paused())
+ #endif
+diff --git a/mm/src/code/z_play_hireso.c b/mm/src/code/z_play_hireso.c
+index 78d3a3e7f..ad39fb547 100644
+--- a/mm/src/code/z_play_hireso.c
++++ b/mm/src/code/z_play_hireso.c
+@@ -1359,7 +1359,7 @@ void BombersNotebook_Update(PlayState* play, BombersNotebook* this, Input* input
+     }
+ }
+ 
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+ // The dashboard owns its cursor, not the pause overlay's message box or video mode.
+ Gfx* BombersNotebook_DrawDashboard(BombersNotebook* book, Gfx* gfx) {
+     return BombersNotebook_Render(book, gfx, true);
+diff --git a/mm/src/code/z_player_lib.c b/mm/src/code/z_player_lib.c
+index 3ad2902e4..39bb20b27 100644
+--- a/mm/src/code/z_player_lib.c
++++ b/mm/src/code/z_player_lib.c
+@@ -2121,7 +2121,7 @@ void Player_DrawImpl(PlayState* play, void** skeleton, Vec3s* jointTable, s32 dL
+     CLOSE_DISPS(play->state.gfxCtx);
+ }
+ 
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || (defined(__IOS__) && !defined(__TVOS__))
+ // Equipment preview: resolve only the limbs belonging to the displayed gear.
+ // Never borrow the active item's hand lists (bow, instrument, transformation, etc.).
+ static s32 DashboardLimb(PlayState* play, s32 limb, Gfx** dl, Vec3f* pos, Vec3s* rot, Actor* actor) {
