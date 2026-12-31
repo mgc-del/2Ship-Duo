@@ -1,10 +1,10 @@
 <img src="Icon.png" width="88" alt="">
 
-# Majora's Mask · Duo
+# Majora's Mask for iPhone Duo
 
 **Unofficial · iOS 15+ · ARM64 · Beta 1**
 
-Play Majora’s Mask with a portrait dashboard, independent swipe camera sensitivity and automatic pause during app switching. Landscape returns to full-screen gameplay.
+Turn the iPhone Duo upright to see gameplay and the dashboard together, or sideways for full-screen play. Adjust swipe camera sensitivity independently of your controller. The game pauses automatically when you switch apps.
 
 <p align="center">
   <a href="Gameplay.png"><img src="Gameplay.png" width="49%" alt="Landscape gameplay on the Duo"></a>
