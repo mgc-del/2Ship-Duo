@@ -4,7 +4,9 @@
 
 **Unofficial · iOS 15+ · ARM64 · Beta 1**
 
-Turn the iPhone Duo upright to see gameplay and the dashboard together, or sideways for full-screen play. Adjust swipe camera sensitivity independently of your controller. The game pauses automatically when you switch apps.
+Play The Legend of Zelda: Majora's Mask on iPhone Duo with this dual-screen iOS port of 2Ship2Harkinian (2Ship). The unsigned IPA uses an `mm.o2r` file you create from your own supported Nintendo 64 ROM.
+
+Turn the phone upright to see gameplay and the dashboard together, or sideways for full-screen play. Adjust swipe camera sensitivity independently of your controller. The game pauses automatically when you switch apps.
 
 <p align="center">
   <a href="Gameplay.png"><img src="Gameplay.png" width="49%" alt="Landscape gameplay on the Duo"></a>
@@ -49,3 +51,7 @@ Run `bash prepare.sh` for the pinned source and patches. See [BUILD.md](BUILD.md
 The upstream game port uses [CC0](LICENSE). See the separate dependency license and [third-party notices](THIRD_PARTY.txt). This is an independent community project. Nintendo and the upstream teams do not sponsor or maintain this release.
 
 Game imagery and names belong to their respective owners. The code license does not grant rights to the artwork.
+
+## More Zelda projects for iPhone Duo
+
+[Wind Waker HD](https://github.com/mgc-del/WindWakerHD-Duo) · [Twilight Princess](https://github.com/mgc-del/Dusklight-Duo)
