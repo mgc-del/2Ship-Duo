@@ -2,7 +2,7 @@
 
 # Majora's Mask for iPhone Duo
 
-**Unofficial · iOS 15+ · ARM64 · Beta 1**
+**Unofficial · iOS 15+ · ARM64 · Beta 2**
 
 Play The Legend of Zelda: Majora's Mask on iPhone Duo with this dual-screen iOS port of 2Ship2Harkinian (2Ship). The unsigned IPA uses an `mm.o2r` file you create from your own supported Nintendo 64 ROM.
 
@@ -18,7 +18,7 @@ Turn the phone upright to see gameplay and the dashboard together, or sideways f
 
 ## Install on your device
 
-**[Download unsigned IPA](https://github.com/mgc-del/2Ship-Duo/releases/download/v0.1.0-beta.1/2Ship-Duo-v0.1.0-beta.1-unsigned.ipa)** · [SHA-256 checksum](https://github.com/mgc-del/2Ship-Duo/releases/download/v0.1.0-beta.1/SHA256SUMS.txt)
+**[Download unsigned IPA](https://github.com/mgc-del/2Ship-Duo/releases/download/v0.1.0-beta.2/2Ship-Duo-v0.1.0-beta.2-unsigned.ipa)** · [SHA-256 checksum](https://github.com/mgc-del/2Ship-Duo/releases/download/v0.1.0-beta.2/SHA256SUMS.txt)
 
 Sign the IPA before sideloading. Back up existing saves first. The packaged IPA passed static checks and temporary signing, but a fresh install has not been tested. Early gameplay testing used a development build.
 
